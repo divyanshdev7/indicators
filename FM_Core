@@ -1,0 +1,2676 @@
+//@version=6
+// ============================================================================
+// Fractal Model Core  -  FINAL  (full label / line styling + anti-overlap layout)
+// Standalone (no library imports).
+//
+// Includes : HTF projection candles, sweep -> C2 -> CISD -> C3 / C4 model,
+//            T-Spot entry zones (C3 / C4) with ACTIVE / TOUCHED / CONFIRMED state,
+//            IC-CISD, previous EQ lines, formation liquidity, xC2 / xC4 invalidation,
+//            3-pane BIAS ENGINE that gates everything that is drawn or alerted,
+//            performance gates (calc window, confirmed-bar-only engine, 3 requests max).
+// Stage 2  : 3 visible HTF PANES (candles, name + timer, C1/C2 sweep), SMT (model SMT at candle close +
+//            cycle SMT, confirmed-only by default), PSP tag, one shared feed per pair symbol.
+// Stage 2b : HTF open, vertical lines, L/H lines, SMT + PSP on panes, model drawn on the projection.
+// Stage 3  : dark / light theme, key levels (previous high / low / EQ / open), DOL table (PDH / PDL taken,
+//            ADR, % used, cautions that follow the bias), ADR lines, FVG on panes + projection, DOL alerts.
+// Not yet  : HTF candle filter (0.5 / 0.25), time filter, quarterly sessions, SD projections.
+//
+// Engine runs on CONFIRMED bars only, so history and realtime behave the same
+// (nothing appears and then vanishes).
+// ============================================================================
+indicator('Fractal Model Core', shorttitle = 'FM_Core', overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 2000, calc_bars_count = 2000)
+
+// ============================================================================
+// INPUTS
+// ============================================================================
+const string G_GEN  = 'General  ━━━━━━━━━━━━━━━━━━'
+const string G_BIAS = 'Bias Engine  ━━━━━━━━━━━━━━━━━━'
+const string G_PROJ = 'HTF Projection  ━━━━━━━━━━━━━━━━━━'
+const string G_MOD  = 'Model  ━━━━━━━━━━━━━━━━━━'
+const string G_COL  = 'Colors  ━━━━━━━━━━━━━━━━━━'
+const string G_AL   = 'Alerts  ━━━━━━━━━━━━━━━━━━'
+const string G_ST   = 'Status Table  ━━━━━━━━━━━━━━━━━━'
+
+fractal_mode = input.string('Automatic', 'Fractal', options = ['Automatic', 'Custom'], group = G_GEN, tooltip = 'Automatic: HTF is picked from the chart timeframe (1m-15m, 5m-1H, 15m-4H, 1H-1D, 4H-1W, 1D-1M ...).')
+custom_htf   = input.timeframe('60', 'Custom HTF', group = G_GEN)
+hist_n       = input.int(10, 'Setups shown', minval = 1, maxval = 40, group = G_GEN)
+show_live    = input.bool(true, 'Show live setup', group = G_GEN)
+win_bars     = input.int(1000, 'Calculated bars', minval = 200, maxval = 2000, step = 100, group = G_GEN, tooltip = 'The model only runs on this many most recent bars. Lower = faster load. It must cover at least 3-4 HTF candles (e.g. 1m chart with 15m HTF needs about 60+ bars).')
+
+bias_mode    = input.string('Auto', 'Bias', options = ['Auto', 'Neutral', 'Bullish', 'Bearish'], group = G_BIAS, tooltip = 'Auto: 3 HTF panes vote from their newest confirmed sweep (2 of 3 must agree). Models against the bias are hidden and do not alert. Neutral: no filter.')
+bias_tf1     = input.string('Auto', 'Pane 1', options = ['Auto', '15', '60', '240', '360', '720', '1D', '1W', '1M', '3M'], group = G_BIAS, inline = 'bp')
+bias_tf2     = input.string('Auto', 'Pane 2', options = ['Auto', '15', '60', '240', '360', '720', '1D', '1W', '1M', '3M'], group = G_BIAS, inline = 'bp')
+bias_tf3     = input.string('Auto', 'Pane 3', options = ['Auto', '15', '60', '240', '360', '720', '1D', '1W', '1M', '3M'], group = G_BIAS, inline = 'bp')
+hide_unclear = input.bool(false, 'Hide models while Auto bias has no consensus', group = G_BIAS)
+
+proj_show    = input.bool(true, 'Show HTF projection', group = G_PROJ)
+proj_n       = input.int(4, 'Candles', minval = 3, maxval = 12, group = G_PROJ)
+proj_off     = input.int(10, 'Offset (bars)', minval = 1, group = G_PROJ)
+proj_size    = input.string('Small', 'Size', options = ['Small', 'Normal', 'Big'], group = G_PROJ)
+
+sweep_show   = input.bool(true, 'Sweep line', group = G_MOD)
+cisd_show    = input.bool(true, 'CISD', group = G_MOD, inline = 'cs')
+cisd_w       = input.int(2, 'Width', minval = 1, maxval = 4, group = G_MOD, inline = 'cs')
+ic_show      = input.bool(true, 'IC-CISD (+ dot)', group = G_MOD)
+ez_show      = input.bool(true, 'Entry zones (T-Spot)', group = G_MOD)
+ts_state_lbl = input.bool(true, 'T-Spot state in label (touched / confirmed)', group = G_MOD)
+ts_touch     = input.string('Zone midpoint', 'T-Spot touch rule', options = ['Zone midpoint', 'Zone edge'], group = G_MOD, tooltip = 'When a T-Spot counts as TOUCHED: price reaches the middle of the zone, or its near edge.')
+eq_show      = input.bool(true, 'Previous EQ (C2 mid on C3, C3 mid on C4)', group = G_MOD)
+eq_pane_mode = input.string('All candles', 'EQ on HTF panes', options = ['All candles', 'Sweep setup only'], group = G_MOD, tooltip = 'All candles: the 50% of every closed candle is drawn onto the next one. Sweep setup only: C2 mid on C3 and C3 mid on C4.')
+liq_show     = input.bool(true, 'Formation liquidity', group = G_MOD)
+
+col_bull_body = input.color(#26a69a, 'HTF candle bull / bear body', group = G_COL, inline = 'c1')
+col_bear_body = input.color(#ef5350, '', group = G_COL, inline = 'c1')
+col_wick_in      = input.color(#787b86, 'HTF candle wick / border (light theme)', group = G_COL)
+col_sweep_in     = input.color(#636363, 'Sweep line (light theme)', group = G_COL)
+col_text_in      = input.color(#4a4a4a, 'Label text (light theme)', group = G_COL)
+col_cisd_bull = input.color(#2962ff, 'CISD bull / bear', group = G_COL, inline = 'c2')
+col_cisd_bear = input.color(#f23645, '', group = G_COL, inline = 'c2')
+col_ez_bull   = input.color(color.new(#2962ff, 85), 'Zone bull / bear', group = G_COL, inline = 'c3')
+col_ez_bear   = input.color(color.new(#f23645, 85), '', group = G_COL, inline = 'c3')
+col_eq_in        = input.color(color.new(#4a4a4a, 40), 'Previous EQ (light theme)', group = G_COL)
+col_liq_in       = input.color(color.new(#4a4a4a, 30), 'Liquidity (light theme)', group = G_COL)
+
+alerts_on    = input.bool(true, 'Alerts?', group = G_AL, tooltip = 'Master switch. Create the alert with condition "Any alert() function call". Alerts only fire on confirmed bars and only for models that match the bias.')
+al_model     = input.bool(true, 'Model candles (Candle 2 / Candle 4)', group = G_AL)
+al_ic        = input.bool(true, 'IC-CISD (protected swing)', group = G_AL)
+
+show_status  = input.bool(true, 'Show status table', group = G_ST)
+status_pos   = input.string(position.top_right, 'Position', options = [position.top_right, position.top_left, position.top_center, position.bottom_right, position.bottom_left, position.bottom_center], group = G_ST)
+status_col_in   = input.color(#2e2e2e, 'Text color (light theme)', group = G_ST)
+
+const string G_PANE = 'HTF Panes  ━━━━━━━━━━━━━━━━━━'
+const string G_SMT  = 'SMT  ━━━━━━━━━━━━━━━━━━'
+const string G_SMA  = 'SMT Assets  ━━━━━━━━━━━━━━━━━━'
+
+pane_show1 = input.bool(true, 'Pane 1', group = G_PANE, inline = 'pn1', tooltip = 'Pane timeframes come from Bias Engine -> Pane 1 / 2 / 3 (Auto = ladder from the chart timeframe). A pane equal to the model HTF is not drawn twice (the model projection already shows it).')
+pane_n1    = input.int(5, 'candles', minval = 2, maxval = 8, group = G_PANE, inline = 'pn1')
+pane_show2 = input.bool(true, 'Pane 2', group = G_PANE, inline = 'pn2')
+pane_n2    = input.int(4, 'candles', minval = 2, maxval = 8, group = G_PANE, inline = 'pn2')
+pane_show3 = input.bool(true, 'Pane 3', group = G_PANE, inline = 'pn3')
+pane_n3    = input.int(4, 'candles', minval = 2, maxval = 8, group = G_PANE, inline = 'pn3')
+pane_gap   = input.int(6, 'Gap between panes (bars)', minval = 1, group = G_PANE)
+pane_sweep = input.bool(true, 'Sweep line + C1 / C2 labels in panes', group = G_PANE)
+
+smt_on     = input.bool(true, 'Enable SMT', group = G_SMT)
+smt_model  = input.bool(true, 'Model SMT (C1-C2 at C2 close, C2-C3 at C3 close)', group = G_SMT)
+smt_cyc    = input.bool(true, 'Cycle SMT (previous vs current range of each cycle)', group = G_SMT)
+smt_live   = input.bool(false, 'Show LIVE cycle SMT (dashed, before the cycle closes)', group = G_SMT, tooltip = 'OFF (default): a cycle SMT appears only when its cycle has CLOSED, so it can never vanish. ON: also show the forming one; it can disappear if the other market takes the level later in the same cycle.')
+smt_unbias = input.bool(true, 'Show / alert SMT against the bias', group = G_SMT, tooltip = 'Cycle SMTs are not hidden by the bias (they can warn of a bias change). Model SMTs always follow their model.')
+smt_col    = input.color(#9c27b0, 'SMT color', group = G_SMT)
+smt_cap    = input.int(12, 'Max cycle SMT lines', minval = 1, maxval = 60, group = G_SMT)
+psp_on     = input.bool(true, 'PSP tag on C2 / C3 / C4 labels', group = G_SMT)
+al_smt     = input.bool(true, 'SMT alerts (only when confirmed)', group = G_AL)
+cy1  = input.bool(false, '15m', group = G_SMT, inline = 'cy1')
+cy2  = input.bool(false, '30m', group = G_SMT, inline = 'cy1')
+cy3  = input.bool(true, '1H', group = G_SMT, inline = 'cy1')
+cy4  = input.bool(false, '90m', group = G_SMT, inline = 'cy1')
+cy5  = input.bool(true, '4H', group = G_SMT, inline = 'cy2')
+cy6  = input.bool(false, '6H', group = G_SMT, inline = 'cy2')
+cy7  = input.bool(false, '7H', group = G_SMT, inline = 'cy2')
+cy8  = input.bool(false, '12H', group = G_SMT, inline = 'cy2')
+cy9  = input.bool(true, '1D', group = G_SMT, inline = 'cy3')
+cy10 = input.bool(true, '1W', group = G_SMT, inline = 'cy3')
+cy11 = input.bool(false, '1M', group = G_SMT, inline = 'cy3')
+cy12 = input.bool(false, '3M', group = G_SMT, inline = 'cy3')
+cy13 = input.bool(false, '12M', group = G_SMT, inline = 'cy3', tooltip = 'A cycle needs TWO full cycles inside "Calculated bars" (and at least 4 chart bars per cycle) or it is skipped. The status table lists which cycles are active.')
+
+smt_mode      = input.string('Automatic', 'Pairs', options = ['Automatic', 'Manual'], group = G_SMA)
+smt_n2        = input.bool(true, 'Use pair 2', group = G_SMA, inline = 'sn')
+smt_n3        = input.bool(true, 'Use pair 3', group = G_SMA, inline = 'sn')
+smt_dxy_triad = input.string('EURUSD + GBPUSD', 'DXY auto pair', options = ['EURUSD + GBPUSD', 'AUDUSD + NZDUSD'], group = G_SMA, tooltip = 'Only when the chart itself is the DXY: which forex pair group to compare against.')
+smt_fx_provider  = input.string('FOREXCOM', 'Forex / metals provider', options = ['FOREXCOM', 'FXCM', 'OANDA', 'ICMARKETS', 'PEPPERSTONE', 'VANTAGE', 'CAPITALCOM'], group = G_SMA)
+smt_crypto_ex    = input.string('BINANCE', 'Crypto exchange', options = ['BINANCE', 'BYBIT', 'OKX', 'COINBASE', 'KRAKEN', 'BITSTAMP'], group = G_SMA, inline = 'cr')
+smt_crypto_quote = input.string('USDT', 'Quote', options = ['USDT', 'USD', 'USDC'], group = G_SMA, inline = 'cr')
+smt_dxy_fut_sym  = input.string('ICEUS:DX1!', 'DXY symbol (futures pairs)', options = ['ICEUS:DX1!', 'TVC:DXY', 'CAPITALCOM:DXY'], group = G_SMA)
+mp1     = input.symbol('CME_MINI:ES1!', 'Manual 1', group = G_SMA, inline = 'm1')
+mp1_inv = input.bool(false, 'Inverse', group = G_SMA, inline = 'm1')
+mp2     = input.symbol('CME_MINI:NQ1!', 'Manual 2', group = G_SMA, inline = 'm2')
+mp2_inv = input.bool(false, 'Inverse', group = G_SMA, inline = 'm2')
+mp3     = input.symbol('CBOT_MINI:YM1!', 'Manual 3', group = G_SMA, inline = 'm3')
+mp3_inv = input.bool(false, 'Inverse', group = G_SMA, inline = 'm3')
+ov1     = input.symbol('', 'Override 1', group = G_SMA, inline = 'o1', tooltip = 'Automatic mode only. Empty = automatic symbol.')
+ov1_inv = input.bool(false, 'Inverse', group = G_SMA, inline = 'o1')
+ov2     = input.symbol('', 'Override 2', group = G_SMA, inline = 'o2')
+ov2_inv = input.bool(false, 'Inverse', group = G_SMA, inline = 'o2')
+ov3     = input.symbol('', 'Override 3', group = G_SMA, inline = 'o3')
+ov3_inv = input.bool(false, 'Inverse', group = G_SMA, inline = 'o3')
+
+const string G_LN = 'HTF Lines & Opens  ━━━━━━━━━━━━━━━━━━'
+open_show  = input.bool(true, 'HTF Open', group = G_LN, inline = 'op', tooltip = 'Open price of the forming HTF candle. Model HTF: drawn from its open bar to the projection. Panes: drawn from the pane candle open to the current bar.')
+open_col_in   = input.color(color.new(#636363, 30), '', group = G_LN, inline = 'op')
+open_style = input.string('Solid', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_LN, inline = 'op')
+open_w     = input.int(1, '', options = [1, 2, 3, 4], group = G_LN, inline = 'op')
+open_panes = input.bool(true, 'HTF Open also for panes', group = G_LN)
+vt_show    = input.bool(true, 'Vertical lines', group = G_LN, inline = 'vt', tooltip = 'A vertical line at the open of every projected HTF candle (model HTF).')
+vt_col_in     = input.color(color.new(#4a4a4a, 80), '', group = G_LN, inline = 'vt')
+vt_style   = input.string('Solid', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_LN, inline = 'vt')
+vt_w       = input.int(1, '', options = [1, 2, 3, 4], group = G_LN, inline = 'vt')
+vt_panes   = input.bool(false, 'Vertical lines also for panes', group = G_LN)
+lh_show    = input.bool(true, 'L/H lines', group = G_LN, inline = 'lh', tooltip = 'High and low of every CLOSED model-HTF candle, drawn across that candle on the chart.')
+lh_col_in     = input.color(color.new(#4a4a4a, 65), '', group = G_LN, inline = 'lh')
+lh_style   = input.string('Dotted', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_LN, inline = 'lh')
+lh_w       = input.int(1, '', options = [1, 2, 3, 4], group = G_LN, inline = 'lh')
+proj_model = input.bool(true, 'Model on the HTF projection (sweep, SMT, previous EQ)', group = G_LN)
+proj_c123  = input.bool(true, 'C1 / C2 / C3 labels on the projection (latest setup)', group = G_LN)
+pane_smt   = input.bool(true, 'SMT lines on panes (between CLOSED candles)', group = G_PANE)
+pane_psp   = input.bool(true, 'PSP marks on panes and projection', group = G_PANE)
+
+const string G_TH  = 'Theme  ━━━━━━━━━━━━━━━━━━'
+const string G_KL  = 'Key Levels  ━━━━━━━━━━━━━━━━━━'
+const string G_DOL = 'Draw on Liquidity + ADR  ━━━━━━━━━━━━━━━━━━'
+
+theme_mode = input.string('Auto (match chart)', 'Theme', options = ['Auto (match chart)', 'Light', 'Dark'], group = G_TH, tooltip = 'Auto follows the chart background. The colour pickers for text, wicks, lines and tables are the LIGHT palette; the dark palette is built in.')
+pane_fvg     = input.bool(true, 'Fair Value Gaps on panes + projection', group = G_PANE, inline = 'fv')
+fvg_bull_col = input.color(#2962ff, '', group = G_PANE, inline = 'fv')
+fvg_bear_col = input.color(#f23645, '', group = G_PANE, inline = 'fv')
+
+kl_show   = input.bool(true, 'Show key levels', group = G_KL)
+kl_source = input.string('Daily', 'Source', options = ['Daily', '4H', '6H', '7H'], group = G_KL, tooltip = 'Previous completed candle of this timeframe (exchange time): its high, low, equilibrium, plus the current open.')
+kl_off    = input.int(5, 'Offset (bars)', minval = 0, maxval = 50, group = G_KL)
+kl_hi       = input.bool(true, 'High', group = G_KL, inline = 'kh')
+kl_hi_col   = input.color(#808080, '', group = G_KL, inline = 'kh')
+kl_hi_style = input.string('Solid', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_KL, inline = 'kh')
+kl_lo       = input.bool(true, 'Low', group = G_KL, inline = 'kl')
+kl_lo_col   = input.color(#808080, '', group = G_KL, inline = 'kl')
+kl_lo_style = input.string('Solid', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_KL, inline = 'kl')
+kl_op       = input.bool(false, 'Open', group = G_KL, inline = 'ko')
+kl_op_col   = input.color(#808080, '', group = G_KL, inline = 'ko')
+kl_op_style = input.string('Solid', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_KL, inline = 'ko')
+kl_eq       = input.bool(false, 'EQ', group = G_KL, inline = 'ke')
+kl_eq_col   = input.color(#808080, '', group = G_KL, inline = 'ke')
+kl_eq_style = input.string('Solid', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_KL, inline = 'ke')
+
+dol_show   = input.bool(true, 'DOL table', group = G_DOL, inline = 'dm', tooltip = 'Previous-day high / low taken or intact for the chart and your SMT pair symbols, with ADR and % of ADR used. Needs a standard chart of 1D or lower.')
+dol_pos    = input.string(position.bottom_right, '', options = [position.top_right, position.top_center, position.top_left, position.middle_right, position.middle_left, position.bottom_right, position.bottom_center, position.bottom_left], group = G_DOL, inline = 'dm')
+dol_size   = input.string(size.small, 'Text size', options = [size.tiny, size.small, size.normal], group = G_DOL)
+dol_prices = input.bool(false, 'Show level prices next to the marks', group = G_DOL)
+dol_adrcol = input.bool(true, 'ADR + % used columns', group = G_DOL)
+dol_caut   = input.bool(true, 'Cautions (PDH / PDL taken, follows the bias)', group = G_DOL, tooltip = 'Bullish bias reports PDH takes, bearish bias reports PDL takes, neutral or no bias reports both.')
+dol_taken_col  = input.color(#dc3d3d, 'Taken / intact', group = G_DOL, inline = 'dt')
+dol_intact_col = input.color(#18b311, '', group = G_DOL, inline = 'dt')
+dol_caut_col   = input.color(#ec8f00, 'Caution / ADR hit color', group = G_DOL)
+adr_len   = input.int(5, 'ADR length (days)', options = [5, 10, 15, 20, 30], group = G_DOL, tooltip = 'Average daily high-low range over this many COMPLETED days. The forming day is never included.')
+adr_mode  = input.string('Range', 'ADR anchor', options = ['Range', 'Open'], group = G_DOL, tooltip = 'Range: low + ADR and high - ADR of the forming day. Open: day open +/- half the ADR.')
+adr_up_show  = input.bool(false, 'ADR upper line', group = G_DOL, inline = 'au')
+adr_up_col   = input.color(#18b311, '', group = G_DOL, inline = 'au')
+adr_up_style = input.string('Dashed', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_DOL, inline = 'au')
+adr_lo_show  = input.bool(false, 'ADR lower line', group = G_DOL, inline = 'ad')
+adr_lo_col   = input.color(#dc3d3d, '', group = G_DOL, inline = 'ad')
+adr_lo_style = input.string('Dashed', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_DOL, inline = 'ad')
+adr_off      = input.int(5, 'ADR line offset (bars)', minval = 0, maxval = 50, group = G_DOL)
+adr_lbl      = input.bool(true, 'ADR line labels', group = G_DOL)
+adr_caut     = input.bool(true, 'ADR reached caution', group = G_DOL)
+
+const string G_LY = 'Layout / anti-overlap  ━━━━━━━━━━━━━━━━━━'
+const string G_LM = 'Labels: model  ━━━━━━━━━━━━━━━━━━'
+const string G_LS = 'Labels: SMT / PSP  ━━━━━━━━━━━━━━━━━━'
+const string G_LH = 'Labels: HTF  ━━━━━━━━━━━━━━━━━━'
+const string G_LL = 'Labels: levels  ━━━━━━━━━━━━━━━━━━'
+const string G_LI = 'Lines, zones and marks  ━━━━━━━━━━━━━━━━━━'
+
+lay_on    = input.bool(true, 'Anti-overlap: push labels apart', group = G_LY, tooltip = 'Every label is placed next to its anchor and then moved away (up or down, by one label height) while it would overlap a label placed before it. Pine cannot measure pixels, so label height and width are ESTIMATED from the ATR and the text length. Tune the two numbers below if labels still touch or are pushed too far.')
+lay_h      = input.float(1.0, 'Label height (x ATR)', minval = 0.2, maxval = 6.0, step = 0.1, group = G_LY, tooltip = 'Raise if labels still touch vertically, lower if they are pushed too far apart. Zooming the chart in or out changes how many pixels an ATR is, so re-tune after a big zoom change.')
+lay_w      = input.float(1.0, 'Label width scale', minval = 0.3, maxval = 4.0, step = 0.1, group = G_LY, tooltip = 'Raise if labels still touch sideways, lower if they are pushed apart too eagerly.')
+lay_tries  = input.int(6, 'Max push steps', minval = 1, maxval = 15, group = G_LY)
+
+lbl_c2 = input.bool(true, 'C2 label', group = G_LM, inline = 'c2a', tooltip = 'Ticked = theme text color. Untick it to use your own color. Distance = gap from the anchor in ATRs; Position flips the label to the other side.')
+l_c2_size = input.string(size.small, '', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LM, inline = 'c2a')
+l_c2_auto = input.bool(true, 'Theme', group = G_LM, inline = 'c2a')
+l_c2_col  = input.color(#4a4a4a, '', group = G_LM, inline = 'c2a')
+l_c2_dist = input.float(0.4, 'Distance', minval = 0.0, maxval = 6.0, step = 0.1, group = G_LM, inline = 'c2b')
+l_c2_pos  = input.string('Outside', 'Position', options = ['Outside', 'Inside'], group = G_LM, inline = 'c2b')
+l_c2_bold = input.bool(false, 'Bold', group = G_LM, inline = 'c2b')
+
+lbl_c3 = input.bool(true, 'C3 label', group = G_LM, inline = 'c3a', tooltip = 'Ticked = theme text color. Untick it to use your own color. Distance = gap from the anchor in ATRs; Position flips the label to the other side.')
+l_c3_size = input.string(size.small, '', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LM, inline = 'c3a')
+l_c3_auto = input.bool(true, 'Theme', group = G_LM, inline = 'c3a')
+l_c3_col  = input.color(#4a4a4a, '', group = G_LM, inline = 'c3a')
+l_c3_dist = input.float(0.4, 'Distance', minval = 0.0, maxval = 6.0, step = 0.1, group = G_LM, inline = 'c3b')
+l_c3_pos  = input.string('Outside', 'Position', options = ['Outside', 'Inside'], group = G_LM, inline = 'c3b')
+l_c3_bold = input.bool(false, 'Bold', group = G_LM, inline = 'c3b')
+
+lbl_c4 = input.bool(true, 'C4 / xC4 label', group = G_LM, inline = 'c4a', tooltip = 'Ticked = theme text color. Untick it to use your own color. Distance = gap from the anchor in ATRs; Position flips the label to the other side.')
+l_c4_size = input.string(size.small, '', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LM, inline = 'c4a')
+l_c4_auto = input.bool(true, 'Theme', group = G_LM, inline = 'c4a')
+l_c4_col  = input.color(#4a4a4a, '', group = G_LM, inline = 'c4a')
+l_c4_dist = input.float(0.4, 'Distance', minval = 0.0, maxval = 6.0, step = 0.1, group = G_LM, inline = 'c4b')
+l_c4_pos  = input.string('Outside', 'Position', options = ['Outside', 'Inside'], group = G_LM, inline = 'c4b')
+l_c4_bold = input.bool(false, 'Bold', group = G_LM, inline = 'c4b')
+
+lb_smtm = input.bool(true, 'Model SMT label', group = G_LS, inline = 'smtma', tooltip = 'Ticked = the SMT color. Untick it to use your own color. Distance = gap from the anchor in ATRs; Position flips the label to the other side.')
+l_smtm_size = input.string(size.tiny, '', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LS, inline = 'smtma')
+l_smtm_auto = input.bool(true, 'Default', group = G_LS, inline = 'smtma')
+l_smtm_col  = input.color(#9c27b0, '', group = G_LS, inline = 'smtma')
+l_smtm_dist = input.float(0.2, 'Distance', minval = 0.0, maxval = 6.0, step = 0.1, group = G_LS, inline = 'smtmb')
+l_smtm_pos  = input.string('Outside', 'Position', options = ['Outside', 'Inside'], group = G_LS, inline = 'smtmb')
+l_smtm_bold = input.bool(false, 'Bold', group = G_LS, inline = 'smtmb')
+
+lb_smtc = input.bool(true, 'Cycle SMT label', group = G_LS, inline = 'smtca', tooltip = 'Ticked = the SMT color. Untick it to use your own color. Distance = gap from the anchor in ATRs; Position flips the label to the other side.')
+l_smtc_size = input.string(size.tiny, '', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LS, inline = 'smtca')
+l_smtc_auto = input.bool(true, 'Default', group = G_LS, inline = 'smtca')
+l_smtc_col  = input.color(#9c27b0, '', group = G_LS, inline = 'smtca')
+l_smtc_dist = input.float(0.2, 'Distance', minval = 0.0, maxval = 6.0, step = 0.1, group = G_LS, inline = 'smtcb')
+l_smtc_pos  = input.string('Outside', 'Position', options = ['Outside', 'Inside'], group = G_LS, inline = 'smtcb')
+l_smtc_bold = input.bool(false, 'Bold', group = G_LS, inline = 'smtcb')
+
+l_psp_size = input.string(size.tiny, 'PSP mark', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LS, inline = 'pspa')
+l_psp_auto = input.bool(true, 'Default', group = G_LS, inline = 'pspa')
+l_psp_col  = input.color(#9c27b0, '', group = G_LS, inline = 'pspa')
+l_psp_dist = input.float(0.3, 'Distance', minval = 0.0, maxval = 6.0, step = 0.1, group = G_LS, inline = 'pspb')
+l_psp_pos  = input.string('Outside', 'Position', options = ['Outside', 'Inside'], group = G_LS, inline = 'pspb')
+l_psp_bold = input.bool(false, 'Bold', group = G_LS, inline = 'pspb')
+const string T_AUTO = ('Auto = theme / direction color. Untick to use the picked color.')
+
+// ── C1 / C2 / C3 ──
+lb_seq     = input.bool(true, '▌C1 / C2 / C3 labels', group = G_LH)
+l_seq_size = input.string(size.tiny, 'Style', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LH, inline = 'seqa', active = lb_seq)
+l_seq_col  = input.color(#2962ff, '', group = G_LH, inline = 'seqa', active = lb_seq)
+l_seq_auto = input.bool(true, 'Auto', group = G_LH, inline = 'seqa', active = lb_seq, tooltip = T_AUTO)
+l_seq_bold = input.bool(false, 'Bold', group = G_LH, inline = 'seqa', active = lb_seq)
+l_seq_pos  = input.string('Outside', 'Place', options = ['Outside', 'Inside'], group = G_LH, inline = 'seqb', active = lb_seq)
+l_seq_dist = input.float(0.5, 'Gap', minval = 0.0, maxval = 6.0, step = 0.1, group = G_LH, inline = 'seqb', active = lb_seq)
+
+// ── Candle time ──
+lb_time     = input.bool(true, '▌Candle time', group = G_LH)
+l_time_size = input.string(size.tiny, 'Style', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LH, inline = 'timea', active = lb_time)
+l_time_col  = input.color(#4a4a4a, '', group = G_LH, inline = 'timea', active = lb_time)
+l_time_auto = input.bool(true, 'Auto', group = G_LH, inline = 'timea', active = lb_time, tooltip = T_AUTO)
+l_time_bold = input.bool(false, 'Bold', group = G_LH, inline = 'timea', active = lb_time)
+l_time_pos  = input.string('Below', 'Place', options = ['Below', 'Above'], group = G_LH, inline = 'timeb', active = lb_time)
+l_time_dist = input.float(0.3, 'Gap', minval = 0.0, maxval = 6.0, step = 0.1, group = G_LH, inline = 'timeb', active = lb_time)
+
+// ── HTF name ──
+lb_name_show = input.bool(true, '▌HTF name', group = G_LH)
+l_name_size  = input.string(size.small, 'Style', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LH, inline = 'namea', active = lb_name_show)
+l_name_col   = input.color(#4a4a4a, '', group = G_LH, inline = 'namea', active = lb_name_show)
+l_name_auto  = input.bool(true, 'Auto', group = G_LH, inline = 'namea', active = lb_name_show, tooltip = T_AUTO)
+l_name_bold  = input.bool(false, 'Bold', group = G_LH, inline = 'namea', active = lb_name_show)
+l_name_pos   = input.string('Top', 'Place', options = ['Top', 'Bottom', 'Both'], group = G_LH, inline = 'nameb', active = lb_name_show)
+l_name_dist  = input.float(0.5, 'Gap', minval = 0.0, maxval = 6.0, step = 0.1, group = G_LH, inline = 'nameb', active = lb_name_show)
+
+// ── Countdown timer ──
+lb_tmr_show = input.bool(true, '▌Countdown timer', group = G_LH)
+l_tmr_size  = input.string(size.tiny, 'Style', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LH, inline = 'tmra', active = lb_tmr_show)
+l_tmr_col   = input.color(#4a4a4a, '', group = G_LH, inline = 'tmra', active = lb_tmr_show)
+l_tmr_auto  = input.bool(true, 'Auto', group = G_LH, inline = 'tmra', active = lb_tmr_show, tooltip = T_AUTO)
+l_tmr_bold  = input.bool(false, 'Bold', group = G_LH, inline = 'tmra', active = lb_tmr_show)
+l_tmr_dist  = input.float(0.5, 'Gap', minval = 0.0, maxval = 6.0, step = 0.1, group = G_LH, inline = 'tmrb', active = lb_tmr_show)
+
+// ── HTF open ──
+open_lbl    = input.bool(true, '▌HTF open', group = G_LH)
+l_open_size = input.string(size.tiny, 'Style', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LH, inline = 'opena', active = open_lbl)
+l_open_col  = input.color(#4a4a4a, '', group = G_LH, inline = 'opena', active = open_lbl)
+l_open_auto = input.bool(true, 'Auto', group = G_LH, inline = 'opena', active = open_lbl, tooltip = T_AUTO)
+l_open_bold = input.bool(false, 'Bold', group = G_LH, inline = 'opena', active = open_lbl)
+l_open_pos  = input.string('Outside', 'Place', options = ['Outside', 'Inside'], group = G_LH, inline = 'openb', active = open_lbl)
+kl_lbl = input.bool(true, 'Key level labels', group = G_LL, inline = 'keya', tooltip = 'Ticked = theme text color. Untick it to use your own color. Distance = gap from the anchor in ATRs; Position flips the label to the other side.')
+l_key_size = input.string(size.tiny, '', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LL, inline = 'keya')
+l_key_auto = input.bool(true, 'Theme', group = G_LL, inline = 'keya')
+l_key_col  = input.color(#4a4a4a, '', group = G_LL, inline = 'keya')
+l_key_pos  = input.string('Outside', 'Position', options = ['Outside', 'Inside'], group = G_LL, inline = 'keyb')
+l_key_bold = input.bool(false, 'Bold', group = G_LL, inline = 'keyb')
+
+l_adr_size = input.string(size.tiny, 'ADR labels', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LL, inline = 'adra')
+l_adr_auto = input.bool(true, 'Theme', group = G_LL, inline = 'adra')
+l_adr_col  = input.color(#4a4a4a, '', group = G_LL, inline = 'adra')
+l_adr_pos  = input.string('Outside', 'Position', options = ['Outside', 'Inside'], group = G_LL, inline = 'adrb')
+l_adr_bold = input.bool(false, 'Bold', group = G_LL, inline = 'adrb')
+
+
+sweep_w   = input.int(1, 'Sweep line', options = [1, 2, 3, 4], group = G_LI, inline = 'sw')
+sweep_ls  = input.string('Solid', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_LI, inline = 'sw')
+cisd_ls   = input.string('Solid', 'CISD line style', options = ['Solid', 'Dashed', 'Dotted'], group = G_LI)
+ic_w      = input.int(2, 'IC-CISD line', options = [1, 2, 3, 4], group = G_LI, inline = 'icl')
+ic_ls     = input.string('Solid', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_LI, inline = 'icl')
+ic_taken_col = input.color(color.gray, 'IC taken color', group = G_LI)
+ic_dot_sym  = input.string('●', 'IC dot symbol', options = ['●', '◆', '■', '▲', '✦'], group = G_LI, inline = 'icd')
+ic_dot_size = input.string(size.tiny, '', options = [size.tiny, size.small, size.normal, size.large, size.huge], group = G_LI, inline = 'icd')
+ic_dot_dist = input.float(0.0, 'Distance', minval = 0.0, maxval = 6.0, step = 0.1, group = G_LI, inline = 'icd')
+eq_w      = input.int(1, 'Previous EQ line', options = [1, 2, 3, 4], group = G_LI, inline = 'eql')
+eq_ls     = input.string('Dotted', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_LI, inline = 'eql')
+liq_w     = input.int(1, 'Liquidity line', options = [1, 2, 3, 4], group = G_LI, inline = 'lql')
+liq_ls    = input.string('Dotted', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_LI, inline = 'lql')
+smt_w     = input.int(1, 'SMT lines', options = [1, 2, 3, 4], group = G_LI, inline = 'sml')
+smt_ls    = input.string('Solid', '', options = ['Solid', 'Dashed', 'Dotted'], group = G_LI, inline = 'sml')
+ez_bd_col = input.color(color.new(#787b86, 40), 'T-Spot zone border', group = G_LI, inline = 'ezb')
+ez_bd_w   = input.int(0, 'width (0 = none)', minval = 0, maxval = 4, group = G_LI, inline = 'ezb')
+col_inv   = input.color(color.red, 'xC2 / xC4 (invalidated) color', group = G_LI)
+proj_wick_w = input.int(1, 'HTF candle wick width', options = [1, 2, 3, 4], group = G_LI)
+fvg_alpha = input.int(88, 'FVG transparency', minval = 50, maxval = 100, group = G_LI)
+kl_w      = input.int(1, 'Key level line width', options = [1, 2, 3, 4], group = G_LI)
+adr_w     = input.int(1, 'ADR line width', options = [1, 2, 3, 4], group = G_LI)
+kl_tick   = input.string('✓', 'Taken mark on PDH / PDL label', options = ['✓', '✔', '✅', '✗', 'TAKEN'], group = G_LI, tooltip = 'Shown after the label once the level has been taken today. The line stops at the bar that took it.')
+kl_taken_dim = input.int(45, 'Taken level transparency', minval = 0, maxval = 90, group = G_LI)
+status_size = input.string(size.small, 'Status table text size', options = [size.tiny, size.small, size.normal, size.large], group = G_LI)
+
+// ============================================================================
+// THEME ENGINE   (colour inputs hold the LIGHT palette, the dark palette is built in)
+// ============================================================================
+float bg_lum = color.r(chart.bg_color) * 0.299 + color.g(chart.bg_color) * 0.587 + color.b(chart.bg_color) * 0.114
+bool is_dark = theme_mode == 'Dark' or (theme_mode == 'Auto (match chart)' and bg_lum < 128)
+color col_text   = is_dark ? #b2b5be : col_text_in
+color col_wick   = is_dark ? #9598a1 : col_wick_in
+color col_sweep  = is_dark ? #b2b5be : col_sweep_in
+color col_eq     = is_dark ? color.new(#b2b5be, 40) : col_eq_in
+color col_liq    = is_dark ? color.new(#b2b5be, 30) : col_liq_in
+color status_col = is_dark ? #d1d4dc : status_col_in
+color open_col   = is_dark ? color.new(#b2b5be, 30) : open_col_in
+color vt_col     = is_dark ? color.new(#b2b5be, 85) : vt_col_in
+color lh_col     = is_dark ? color.new(#b2b5be, 70) : lh_col_in
+color tbl_bg     = is_dark ? #1e222d : #ffffff
+color tbl_hd     = is_dark ? #2a2e39 : #f0f0f0
+color tbl_bd     = is_dark ? #434651 : #c4c4c4
+color tbl_tx     = is_dark ? #d1d4dc : #2e2e2e
+
+// ============================================================================
+// TYPES
+// ============================================================================
+type Candle
+    float o
+    float h
+    float l
+    float c
+    int ot
+    int o_idx
+    int h_idx
+    int l_idx
+    int h_t
+    int l_t
+    bool full
+    string lbl
+
+type Zone
+    bool valid = false
+    bool smt = false
+    float top
+    float bot
+    int state = 0
+    int icbase = 0
+    int t_l
+    int t_r
+
+type ICCisd
+    float level
+    int t1
+    int t2
+    float ext
+    int ext_t
+    bool taken = false
+
+type Setup
+    bool bull
+    bool confirmed = false
+    bool post_c2 = false
+    bool invalid = false
+    bool done = false
+    int born
+    float sweep_px
+    int sweep_t
+    int sweep_end_t
+    int c1_oidx
+    int c2_oidx
+    int htf_count = 1
+    float ext
+    int ext_bar
+    int ext_t
+    float lvl
+    int lvl_bar
+    int lvl_t
+    int end_bar
+    int end_t
+    bool has_lvl = false
+    bool cisd_ok = false
+    float c2_ext
+    float c2_o
+    float c2_c
+    float c2_h
+    float c2_l
+    float c2_mid
+    int c2_t
+    float c2_y
+    float c3_open
+    float c3_mid
+    float c3_ext
+    Zone z3
+    Zone z4
+    bool c4_invalid = false
+    int c4_inv_t
+    int liq_end_t
+    float lq1
+    int lq1_t
+    int lq1_m
+    float lq2
+    int lq2_t
+    int lq2_m
+    array<ICCisd> ics
+    bool ic_active = false
+    bool ic_pending = false
+    float ic_lvl
+    int ic_bar0
+    float ic_ext
+    int ic_ext_bar
+    int c2_ot
+    bool smt1_ok = false
+    string smt1_sym = ''
+    int smt1_t1
+    float smt1_y1
+    int smt1_t2
+    float smt1_y2
+    bool smt2_ok = false
+    string smt2_sym = ''
+    int smt2_t1
+    float smt2_y1
+    int smt2_t2
+    float smt2_y2
+
+type Pool
+    array<line> ln
+    array<label> lb
+    array<box> bx
+    int il = 0
+    int ib = 0
+    int ix = 0
+
+// ============================================================================
+// STAGE 2 TYPES
+// ============================================================================
+type PairState
+    bool on = false
+    bool inv = false
+    bool seen = false
+    string name = ''
+    int key
+    float o
+    float h
+    float l
+    float c
+    float ph
+    float pl
+    bool has_cur = false
+    bool has_prev = false
+
+type Rng
+    float ch
+    float cl
+    int ch_t
+    int cl_t
+    float ph
+    float pl
+    int ph_t
+    int pl_t
+    int key
+    bool has_cur = false
+    bool has_prev = false
+
+type SmtEv
+    int id
+    int rank
+    int pair
+    int dir
+    int state
+    float ya
+    float yb
+    int ta
+    int tb
+
+type PCandle
+    int ot
+    float o
+    float h
+    float l
+    float c
+    bool full
+
+type PBank
+    array<PCandle> c
+
+type DolAsset
+    bool on = false
+    string name = ''
+    float pdh
+    float pdl
+    float dopen
+    float adr
+    int dt
+    float dh
+    float dl
+    bool newday = false
+    float up
+    float dn
+    bool up_hit = false
+    bool dn_hit = false
+
+// ============================================================================
+// GLOBAL STATE
+// ============================================================================
+var array<Candle> candles = array.new<Candle>()
+var array<Setup> setups = array.new<Setup>()        // finished setups, newest first
+var array<Setup> live = array.new<Setup>(2, na)     // [0] = bearish (high swept), [1] = bullish (low swept)
+var Pool pool = Pool.new(ln = array.new<line>(), lb = array.new<label>(), bx = array.new<box>())
+var array<box> pj_bx = array.new<box>()
+var array<line> pj_ln = array.new<line>()
+var array<label> pj_lb = array.new<label>()
+Setup no_setup = na
+var array<PairState> pairs = array.from(PairState.new(), PairState.new(), PairState.new())
+var array<Rng> cyc = array.new<Rng>()
+var array<SmtEv> live_slots = array.new<SmtEv>(78, na)
+var array<SmtEv> smt_events = array.new<SmtEv>()
+var array<int> seq = array.from(0)
+var array<int> psp_times = array.new<int>()
+SmtEv no_ev = na
+var array<string> cy_tf = array.from('15', '30', '60', '90', '240', '360', '420', '720', 'D', 'W', 'M', '3M', '12M')
+var array<string> cy_nm = array.from('15m', '30m', '1H', '90m', '4H', '6H', '7H', '12H', '1D', '1W', '1M', '3M', '12M')
+var array<float> cy_sec = array.from(900.0, 1800.0, 3600.0, 5400.0, 14400.0, 21600.0, 25200.0, 43200.0, 86400.0, 604800.0, 2592000.0, 7776000.0, 31104000.0)
+var array<bool> cy_en = array.from(cy1, cy2, cy3, cy4, cy5, cy6, cy7, cy8, cy9, cy10, cy11, cy12, cy13)
+if cyc.size() == 0
+    for i = 0 to 51
+        cyc.push(Rng.new())
+var array<PBank> pbanks = array.new<PBank>()
+var array<int> pjinfo = array.from(0, 0, 0, 0)
+if pbanks.size() == 0
+    for i = 0 to 8
+        pbanks.push(PBank.new(array.new<PCandle>()))
+var array<DolAsset> dol = array.from(DolAsset.new(), DolAsset.new(), DolAsset.new(), DolAsset.new())
+
+// ============================================================================
+// TIMEFRAME HELPERS
+// ============================================================================
+f_auto_htf() =>
+    float s = timeframe.in_seconds()
+    string r = ''
+    array<string> cands = array.from('1', '3', '5', '15', '30', '60', '240', '1D', '1W', '1M', '3M', '12M')
+    for c in cands
+        float cs = timeframe.in_seconds(c)
+        if r == '' and cs >= s * 8 and (cs % s == 0 or cs >= 86400)
+            r := c
+    r
+
+f_valid(string h) =>
+    float n1 = timeframe.in_seconds()
+    float n2 = timeframe.in_seconds(h)
+    h != '' and n2 > n1 and (n2 >= 86400 or math.round(n2 / n1) == n2 / n1)
+
+f_pane_auto(int k) =>
+    float s = timeframe.in_seconds()
+    string r = ''
+    if s < 180
+        r := k == 1 ? '15' : k == 2 ? '60' : '240'
+    else if s < 900
+        r := k == 1 ? '60' : k == 2 ? '240' : '1D'
+    else if s < 3600
+        r := k == 1 ? '240' : k == 2 ? '1D' : '1W'
+    else if s < 14400
+        r := k == 1 ? '1D' : k == 2 ? '1W' : '1M'
+    else
+        r := k == 1 ? '1W' : k == 2 ? '1M' : '3M'
+    r
+
+f_tfname(string t) =>
+    float s = timeframe.in_seconds(t)
+    s < 60 ? str.tostring(int(s)) + 's' : s < 3600 ? str.tostring(int(s / 60)) + 'm' : s < 86400 ? str.tostring(int(s / 3600)) + 'H' : s < 604800 ? str.tostring(int(math.round(s / 86400))) + 'D' : s < 2592000 ? str.tostring(int(math.round(s / 604800))) + 'W' : str.tostring(int(math.round(s / 2592000))) + 'M'
+
+f_hms(int ms) =>
+    int sec = int(math.max(ms, 0) / 1000)
+    int dd = int(sec / 86400)
+    int hh = int((sec % 86400) / 3600)
+    int mm = int((sec % 3600) / 60)
+    int ss = sec % 60
+    (dd > 0 ? str.tostring(dd) + 'd ' : '') + (hh < 10 ? '0' : '') + str.tostring(hh) + ':' + (mm < 10 ? '0' : '') + str.tostring(mm) + ':' + (ss < 10 ? '0' : '') + str.tostring(ss)
+
+float tf_sec = timeframe.in_seconds()
+string htf_tf = fractal_mode == 'Custom' ? custom_htf : f_auto_htf()
+bool valid_htf = f_valid(htf_tf)
+float htf_sec = valid_htf ? timeframe.in_seconds(htf_tf) : na
+int cisd_look = valid_htf ? int(math.min(300.0, math.max(25.0, math.ceil(htf_sec / tf_sec) + 5))) : 25
+int bar_ms = int(tf_sec * 1000)
+
+int htf_t_raw = time(valid_htf ? htf_tf : timeframe.period)
+float htf_chg = ta.change(htf_t_raw)
+bool new_htf = valid_htf and htf_chg > 0
+int htf_close_t = valid_htf ? time_close(htf_tf) : na
+
+// ============================================================================
+// BIAS ENGINE  (3 requests, confirmed candles only, no repaint)
+// ============================================================================
+// Runs inside the HTF context. Uses ONLY completed HTF candles ([1] and older).
+// Newest valid sweep wins: low swept + close back above = +1, high swept + close back below = -1.
+// Valid while no newer candle took the sweeping candle's extreme or closed beyond the swept level.
+f_pane_vote() =>
+    int res = 0
+    for k = 1 to 4
+        if res == 0
+            float h1 = high[k + 1]
+            float l1 = low[k + 1]
+            bool lowSw = low[k] < l1 and close[k] > l1
+            bool highSw = high[k] > h1 and close[k] < h1
+            if lowSw != highSw
+                bool alive = true
+                if k > 1
+                    for m = 1 to k - 1
+                        if lowSw
+                            alive := alive and low[m] >= low[k] and close[m] >= l1
+                        else
+                            alive := alive and high[m] <= high[k] and close[m] <= h1
+                if alive
+                    res := lowSw ? 1 : -1
+    res
+
+string p1_tf = bias_tf1 == 'Auto' ? f_pane_auto(1) : bias_tf1
+string p2_tf = bias_tf2 == 'Auto' ? f_pane_auto(2) : bias_tf2
+string p3_tf = bias_tf3 == 'Auto' ? f_pane_auto(3) : bias_tf3
+bool bias_auto = bias_mode == 'Auto'
+bool p1_on = bias_auto and f_valid(p1_tf)
+bool p2_on = bias_auto and f_valid(p2_tf)
+bool p3_on = bias_auto and f_valid(p3_tf)
+// Each pane request returns [vote, packed candles]. Candles are packed into one string
+// (newest first, "o,h,l,c,time;" per candle) and only parsed on the last bar for drawing.
+f_pack(int n) =>
+    string s = ''
+    for k = 0 to n - 1
+        s += str.tostring(open[k]) + ',' + str.tostring(high[k]) + ',' + str.tostring(low[k]) + ',' + str.tostring(close[k]) + ',' + str.tostring(time[k]) + ';'
+    s
+
+f_pane_ctx(int n) =>
+    [f_pane_vote(), f_pack(n)]
+
+f_req_pane(string tf, bool on, int n) =>
+    if on
+        request.security(syminfo.tickerid, tf, f_pane_ctx(n), lookahead = barmerge.lookahead_on, calc_bars_count = 300)
+    else
+        [0, '']
+
+bool pk1_draw = pane_show1 and f_valid(p1_tf) and p1_tf != htf_tf
+bool pk2_draw = pane_show2 and f_valid(p2_tf) and p2_tf != htf_tf
+bool pk3_draw = pane_show3 and f_valid(p3_tf) and p3_tf != htf_tf
+bool pk1_req = f_valid(p1_tf) and (bias_auto or pk1_draw)
+bool pk2_req = f_valid(p2_tf) and (bias_auto or pk2_draw)
+bool pk3_req = f_valid(p3_tf) and (bias_auto or pk3_draw)
+[vote1, pk1] = f_req_pane(p1_tf, pk1_req, pane_n1)
+[vote2, pk2] = f_req_pane(p2_tf, pk2_req, pane_n2)
+[vote3, pk3] = f_req_pane(p3_tf, pk3_req, pane_n3)
+int p1_close = pk1_draw ? time_close(p1_tf) : na
+int p2_close = pk2_draw ? time_close(p2_tf) : na
+int p3_close = pk3_draw ? time_close(p3_tf) : na
+int n_on = (p1_on ? 1 : 0) + (p2_on ? 1 : 0) + (p3_on ? 1 : 0)
+int n_bull = (vote1 == 1 ? 1 : 0) + (vote2 == 1 ? 1 : 0) + (vote3 == 1 ? 1 : 0)
+int n_bear = (vote1 == -1 ? 1 : 0) + (vote2 == -1 ? 1 : 0) + (vote3 == -1 ? 1 : 0)
+int need = n_on == 1 ? 1 : 2
+int auto_bias = n_on == 0 ? 0 : n_bull >= need ? 1 : n_bear >= need ? -1 : 0
+int bias_dir = bias_mode == 'Bullish' ? 1 : bias_mode == 'Bearish' ? -1 : bias_auto ? auto_bias : 0
+
+// Is a model of this direction allowed to show / alert under the current bias?
+f_vis(bool bull) =>
+    bool r = true
+    if bias_mode != 'Neutral'
+        if bias_dir == 0
+            r := not (bias_auto and hide_unclear)
+        else
+            r := bull ? bias_dir == 1 : bias_dir == -1
+    r
+
+// ============================================================================
+// SMT PAIR RESOLVER + ONE SHARED FEED PER SYMBOL
+// ============================================================================
+type AclConfig
+    string secondary
+    string tertiary
+    string third
+    bool invertSecondary
+    bool invertTertiary
+    bool invertThird
+
+smtInList(string s, string csv) =>
+    str.contains("," + csv + ",", "," + s + ",")
+
+// Logical instrument of the chart (futures matched by root, so NQ1! is never confused with the NAS100 CFD)
+smtLogicalKey() =>
+    string r = str.upper(syminfo.root)
+    string t = str.upper(syminfo.ticker)
+    string k = ""
+    if syminfo.type == "futures"
+        if smtInList(r, "NQ,MNQ")
+            k := "FNQ"
+        else if smtInList(r, "ES,MES")
+            k := "FES"
+        else if smtInList(r, "YM,MYM")
+            k := "FYM"
+        else if smtInList(r, "GC,MGC")
+            k := "FGC"
+        else if smtInList(r, "SI,SIL")
+            k := "FSI"
+        else if smtInList(r, "PL")
+            k := "FPL"
+        else if smtInList(r, "6E,M6E")
+            k := "F6E"
+        else if smtInList(r, "6B,M6B")
+            k := "F6B"
+        else if smtInList(r, "6A,M6A")
+            k := "F6A"
+        else if smtInList(r, "6N")
+            k := "F6N"
+        else if smtInList(r, "6J")
+            k := "F6J"
+        else if smtInList(r, "6C")
+            k := "F6C"
+        else if smtInList(r, "6S")
+            k := "F6S"
+        else if smtInList(r, "DX")
+            k := "FDX"
+    else if syminfo.type == "crypto"
+        string b = str.upper(syminfo.basecurrency)
+        if b == "BTC"
+            k := "BTC"
+        else if b == "ETH"
+            k := "ETH"
+        else if b == "SOL"
+            k := "SOL"
+    else if smtInList(t, "EURUSD")
+        k := "EURUSD"
+    else if smtInList(t, "GBPUSD")
+        k := "GBPUSD"
+    else if smtInList(t, "AUDUSD")
+        k := "AUDUSD"
+    else if smtInList(t, "NZDUSD")
+        k := "NZDUSD"
+    else if smtInList(t, "DXY,USDX,USDOLLAR")
+        k := "DXY"
+    else if smtInList(t, "NAS100")
+        k := "NAS100"
+    else if smtInList(t, "US30")
+        k := "US30"
+    else if smtInList(t, "SP500")
+        k := "SP500"
+    else if smtInList(t, "USOIL,WTICOUSD,XTIUSD")
+        k := "USOIL"
+    else if smtInList(t, "RBOBGASOLINE,RBOB,GASOLINE")
+        k := "RBOB"
+    else if smtInList(t, "HEATINGOIL,HEATOIL")
+        k := "HEAT"
+    else if smtInList(t, "XAUUSD,GOLD")
+        k := "XAUUSD"
+    else if smtInList(t, "XAGUSD,SILVER")
+        k := "XAGUSD"
+    else if smtInList(t, "XAUEUR")
+        k := "XAUEUR"
+    else if smtInList(t, "XAUGBP")
+        k := "XAUGBP"
+    k
+
+// The other two members of the group (triads; index CFDs compare against futures)
+smtOther(string key, bool second, bool dxyAus) =>
+    switch key
+        "BTC"  => second ? "SOL" : "ETH"
+        "ETH"  => second ? "SOL" : "BTC"
+        "SOL"  => second ? "ETH" : "BTC"
+        "FGC"  => second ? "FPL" : "FSI"
+        "FSI"  => second ? "FPL" : "FGC"
+        "FPL"  => second ? "FSI" : "FGC"
+        "F6E"  => second ? "FDX" : "F6B"
+        "F6B"  => second ? "FDX" : "F6E"
+        "F6A"  => second ? "FDX" : "F6N"
+        "F6N"  => second ? "FDX" : "F6A"
+        "F6C"  => second ? "FDX" : "F6A"
+        "F6J"  => second ? "FDX" : "F6E"
+        "F6S"  => second ? "FDX" : "F6E"
+        "FDX"  => dxyAus ? (second ? "F6N" : "F6A") : (second ? "F6B" : "F6E")
+        "EURUSD" => second ? "DXY" : "GBPUSD"
+        "GBPUSD" => second ? "DXY" : "EURUSD"
+        "AUDUSD" => second ? "DXY" : "NZDUSD"
+        "NZDUSD" => second ? "DXY" : "AUDUSD"
+        "DXY"    => dxyAus ? (second ? "NZDUSD" : "AUDUSD") : (second ? "GBPUSD" : "EURUSD")
+        "NAS100" => second ? "FES" : "FYM"
+        "SP500"  => second ? "FNQ" : "FYM"
+        "US30"   => second ? "FES" : "FNQ"
+        "FNQ"    => second ? "FYM" : "FES"
+        "FES"    => second ? "FYM" : "FNQ"
+        "FYM"    => second ? "FES" : "FNQ"
+        "USOIL"  => second ? "HEAT" : "RBOB"
+        "RBOB"   => second ? "HEAT" : "USOIL"
+        "HEAT"   => second ? "RBOB" : "USOIL"
+        => ""
+
+// Gold quad: the other three members of the 4-symbol group
+smtOtherQuad(string key, int slot) =>
+    switch key
+        "XAUUSD" => slot == 1 ? "XAGUSD" : slot == 2 ? "XAUEUR" : "XAUGBP"
+        "XAGUSD" => slot == 1 ? "XAUUSD" : slot == 2 ? "XAUEUR" : "XAUGBP"
+        "XAUEUR" => slot == 1 ? "XAUUSD" : slot == 2 ? "XAGUSD" : "XAUGBP"
+        "XAUGBP" => slot == 1 ? "XAUUSD" : slot == 2 ? "XAGUSD" : "XAUEUR"
+        => ""
+
+smtFx(string pair) =>
+    smt_fx_provider + ":" + pair
+
+smtCrypto(string base) =>
+    bool usdOnly = smt_crypto_ex == 'COINBASE' or smt_crypto_ex == 'KRAKEN' or smt_crypto_ex == 'BITSTAMP'
+    string q = usdOnly and smt_crypto_quote == 'USDT' ? 'USD' : smt_crypto_quote
+    smt_crypto_ex + ":" + base + q
+
+smtPrimary(string key) =>
+    switch key
+        "EURUSD" => smtFx("EURUSD")
+        "GBPUSD" => smtFx("GBPUSD")
+        "AUDUSD" => smtFx("AUDUSD")
+        "NZDUSD" => smtFx("NZDUSD")
+        "XAUUSD" => smtFx("XAUUSD")
+        "XAGUSD" => smtFx("XAGUSD")
+        "XAUEUR" => smtFx("XAUEUR")
+        "XAUGBP" => smtFx("XAUGBP")
+        "FDX"    => smt_dxy_fut_sym
+        "BTC"    => smtCrypto("BTC")
+        "ETH"    => smtCrypto("ETH")
+        "SOL"    => smtCrypto("SOL")
+        "FGC"  => "COMEX:GC1!"
+        "FSI"  => "COMEX:SI1!"
+        "FPL"  => "NYMEX:PL1!"
+        "F6E"  => "CME:6E1!"
+        "F6B"  => "CME:6B1!"
+        "F6A"  => "CME:6A1!"
+        "F6N"  => "CME:6N1!"
+        "F6J"  => "CME:6J1!"
+        "F6C"  => "CME:6C1!"
+        "F6S"  => "CME:6S1!"
+        "DXY"    => "OANDA:USDX"
+        "NAS100" => "FXCM:NAS100"
+        "US30"   => "FXCM:US30"
+        "SP500"  => "VANTAGE:SP500"
+        "FNQ"    => "CME_MINI:NQ1!"
+        "FES"    => "CME_MINI:ES1!"
+        "FYM"    => "CBOT_MINI:YM1!"
+        "USOIL"  => "OANDA:USOIL"
+        "RBOB"   => "CMCMARKETS:RBOBGASOLINE"
+        "HEAT"   => "CAPITALCOM:HEATINGOIL"
+        => ""
+
+// A pair is inverse exactly when one side is the DXY
+smtIsDxy(string k) =>
+    k == "DXY" or k == "FDX"
+
+smtInverse(string a, string b) =>
+    smtIsDxy(a) != smtIsDxy(b)
+
+resolveCurrentChart() =>
+    AclConfig c = AclConfig.new("", "", "", false, false, false)
+    string key = smtLogicalKey()
+    if key != ""
+        bool dxyAus = smt_dxy_triad == 'AUDUSD + NZDUSD'
+        bool isQuad = smtOtherQuad(key, 1) != ""
+        string o1 = isQuad ? smtOtherQuad(key, 1) : smtOther(key, false, dxyAus)
+        string o2 = isQuad ? smtOtherQuad(key, 2) : smtOther(key, true, dxyAus)
+        string o3 = isQuad ? smtOtherQuad(key, 3) : ""
+        c.secondary := smtPrimary(o1)
+        c.invertSecondary := smtInverse(key, o1)
+        c.tertiary := smtPrimary(o2)
+        c.invertTertiary := smtInverse(key, o2)
+        c.third := smtPrimary(o3)
+        c.invertThird := smtInverse(key, o3)
+    c
+
+AclConfig acl = resolveCurrentChart()
+bool smt_auto = smt_mode == 'Automatic'
+string sym1 = smt_auto ? (ov1 != '' ? ov1 : acl.secondary) : mp1
+string sym2 = smt_auto ? (ov2 != '' ? ov2 : acl.tertiary) : mp2
+string sym3 = smt_auto ? (ov3 != '' ? ov3 : acl.third) : mp3
+bool inv1 = smt_auto ? (ov1 != '' ? ov1_inv : acl.invertSecondary) : mp1_inv
+bool inv2 = smt_auto ? (ov2 != '' ? ov2_inv : acl.invertTertiary) : mp2_inv
+bool inv3 = smt_auto ? (ov3 != '' ? ov3_inv : acl.invertThird) : mp3_inv
+bool on1 = smt_on and sym1 != ''
+bool on2 = smt_on and smt_n2 and sym2 != ''
+bool on3 = smt_on and smt_n3 and sym3 != ''
+
+f_symname(string sym) =>
+    sym == '' ? '' : str.replace(syminfo.ticker(sym), '1!', '')
+
+// ONE request per symbol; feeds cycle SMT, model SMT and PSP. gaps_on: no bar = na (never a stale copy).
+f_feed(string sym, bool on) =>
+    if on
+        request.security(sym, '', [open, high, low, close], gaps = barmerge.gaps_on, lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true, calc_bars_count = 2000)
+    else
+        [float(na), float(na), float(na), float(na)]
+
+[pf1_o, pf1_h, pf1_l, pf1_c] = f_feed(sym1, on1)
+[pf2_o, pf2_h, pf2_l, pf2_c] = f_feed(sym2, on2)
+[pf3_o, pf3_h, pf3_l, pf3_c] = f_feed(sym3, on3)
+
+PairState pr1 = pairs.get(0)
+pr1.on := on1
+pr1.inv := inv1
+pr1.name := f_symname(sym1)
+PairState pr2 = pairs.get(1)
+pr2.on := on2
+pr2.inv := inv2
+pr2.name := f_symname(sym2)
+PairState pr3 = pairs.get(2)
+pr3.on := on3
+pr3.inv := inv3
+pr3.name := f_symname(sym3)
+
+// ============================================================================
+// GENERIC HELPERS
+// ============================================================================
+f_time_at(int bar) =>
+    int off = bar_index - bar
+    off >= 0 and off <= 1990 ? time[off] : time
+
+f_msg(bool bull, string name) =>
+    f_tfname(timeframe.period) + '-' + f_tfname(htf_tf) + ' ' + syminfo.ticker + ': ' + (bull ? 'Bullish ' : 'Bearish ') + name
+
+f_alert(Setup s, string name) =>
+    if alerts_on and al_model and f_vis(s.bull)
+        alert(f_msg(s.bull, name), alert.freq_once_per_bar)
+    true
+
+f_cidx(int o_idx) =>
+    int found = -1
+    if not na(o_idx) and candles.size() > 0
+        for i = 0 to candles.size() - 1
+            if candles.get(i).o_idx == o_idx
+                found := i
+                break
+    found
+
+f_clabel(int t) =>
+    htf_sec >= 2592000 ? str.format_time(t, 'MMM', 'America/New_York') : htf_sec >= 604800 ? str.format_time(t, 'MMM d', 'America/New_York') : htf_sec >= 86400 ? str.format_time(t, 'EEE', 'America/New_York') : str.format_time(t, 'HH:mm', 'America/New_York')
+
+// right edge of a zone / EQ: grows with each bar, then locks
+f_zr(int locked) =>
+    na(locked) ? time_close : (time >= locked ? locked : math.min(time_close, locked))
+
+f_zs(int st) =>
+    ts_state_lbl ? (st == 2 ? ' · confirmed' : st == 1 ? ' · touched' : '') : ''
+
+f_zs2(Zone z) =>
+    f_zs(z.state) + (z.smt ? ' ★SMT' : '')
+
+// " +PSP" when the HTF candle that opened at time t had a PSP
+f_psp(int t) =>
+    psp_on and smt_on and not na(t) and psp_times.includes(t) ? ' +PSP' : ''
+
+f_ls(string s) =>
+    s == 'Dashed' ? line.style_dashed : s == 'Dotted' ? line.style_dotted : line.style_solid
+
+// ============================================================================
+// CISD HELPERS
+// ============================================================================
+// Walk back from the extreme bar over consecutive candles of colour `bias`
+// (1 = up candles for a bearish setup, -1 = down candles for a bullish setup).
+// Returns [open of the oldest candle in the run, its bar index].
+f_find_cisd(int ext_bar, int bias) =>
+    int off = bar_index - ext_bar
+    float px = na
+    int idx = na
+    bool found = false
+    if off >= 0 and off <= 1900
+        int mx = math.min(math.min(off + cisd_look, bar_index), 1990)
+        for i = off to mx
+            float o = open[i]
+            float c = close[i]
+            int att = c > o ? 1 : c < o ? -1 : 0
+            if att == 0
+                continue
+            if not found
+                if att == bias
+                    found := true
+                    px := o
+                    idx := bar_index - i
+            else
+                if att != bias
+                    break
+                px := o
+                idx := bar_index - i
+    [px, idx]
+
+// midpoint of the bodies between the CISD start and the extreme
+f_cisd_mid(int lvl_bar, int ext_bar) =>
+    float hi = na
+    float lo = na
+    int a = bar_index - ext_bar
+    int b = bar_index - lvl_bar
+    int lo_off = math.max(0, math.min(a, b))
+    int hi_off = math.min(math.max(a, b), 1990)
+    if lo_off <= hi_off
+        for i = lo_off to hi_off
+            float bt = math.max(open[i], close[i])
+            float bb = math.min(open[i], close[i])
+            hi := na(hi) ? bt : math.max(hi, bt)
+            lo := na(lo) ? bb : math.min(lo, bb)
+    na(hi) or na(lo) ? na : (hi + lo) / 2.0
+
+// T-Spot construction. EQ zone = HTF open <-> EQ. CISD zone = CISD open <-> CISD 50%.
+// Overlap -> HTF open to the far edge of the overlap, else the EQ zone.
+f_tspot(bool bull, float htf_open, float eq, float c_open, float c50) =>
+    bool ok = false
+    float t_top = na
+    float t_bot = na
+    if not na(htf_open) and not na(eq) and (bull ? eq < htf_open : eq > htf_open)
+        float eq_top = math.max(htf_open, eq)
+        float eq_bot = math.min(htf_open, eq)
+        t_top := eq_top
+        t_bot := eq_bot
+        ok := true
+        if not na(c_open) and not na(c50)
+            float c_top = math.max(c_open, c50)
+            float c_bot = math.min(c_open, c50)
+            float ov_top = math.min(eq_top, c_top)
+            float ov_bot = math.max(eq_bot, c_bot)
+            if ov_top >= ov_bot
+                float o_top = bull ? htf_open : ov_top
+                float o_bot = bull ? ov_bot : htf_open
+                if o_top > o_bot
+                    t_top := o_top
+                    t_bot := o_bot
+    [ok, t_top, t_bot]
+
+// ============================================================================
+// ZONES / T-SPOT STATE
+// ============================================================================
+bool ts_edge = ts_touch == 'Zone edge'
+
+f_zone_track(Zone z, Setup s) =>
+    if z.valid and not na(z.t_l) and time >= z.t_l and (na(z.t_r) or time < z.t_r)
+        if z.state == 0
+            float mid = (z.top + z.bot) / 2.0
+            bool touched = ts_edge ? (s.bull ? low <= z.top : high >= z.bot) : (s.bull ? low <= mid : high >= mid)
+            if touched
+                z.state := 1
+                z.icbase := s.ics.size()
+                z.smt := s.smt1_ok or s.smt2_ok
+        else if z.state == 1
+            if s.ics.size() > z.icbase
+                z.state := 2
+    true
+
+f_ts_track(Setup s) =>
+    if not s.invalid
+        f_zone_track(s.z3, s)
+        if not s.c4_invalid
+            f_zone_track(s.z4, s)
+    true
+
+f_try_c3(Setup s) =>
+    if not s.z3.valid and not s.invalid and s.post_c2 and s.cisd_ok and not na(s.c2_h) and not na(s.c3_open) and not na(s.lvl_bar) and not na(s.ext_bar)
+        bool bull = s.bull
+        bool against = bull ? s.c2_c < s.c2_o : s.c2_c > s.c2_o
+        float eq = against ? (bull ? (s.c2_c + s.c2_l) / 2.0 : (s.c2_c + s.c2_h) / 2.0) : (s.c2_h + s.c2_l) / 2.0
+        float c50 = f_cisd_mid(s.lvl_bar, s.ext_bar)
+        [ok, tp, bt] = f_tspot(bull, s.c3_open, eq, s.lvl, c50)
+        if ok
+            s.z3.top := tp
+            s.z3.bot := bt
+            s.z3.valid := true
+    true
+
+f_try_c4(Setup s, float c3h, float c3l, float c4_open, int left_t, int right_t) =>
+    if not s.invalid
+        s.c3_mid := (c3h + c3l) / 2.0
+        s.c3_ext := s.bull ? c3l : c3h
+        s.z4.t_l := left_t
+        s.z4.t_r := right_t
+        if not s.z4.valid
+            float c50 = na
+            if not na(s.lvl_bar) and not na(s.ext_bar)
+                c50 := f_cisd_mid(s.lvl_bar, s.ext_bar)
+            [ok, tp, bt] = f_tspot(s.bull, c4_open, s.c3_mid, s.lvl, c50)
+            if ok
+                s.z4.top := tp
+                s.z4.bot := bt
+                s.z4.valid := true
+    true
+
+// ============================================================================
+// IC-CISD  (protected swings after the main CISD)
+// ============================================================================
+f_ic_hard(Setup s) =>
+    s.invalid or s.c4_invalid or (not na(s.z4.t_r) and time >= s.z4.t_r)
+
+f_ic_clear(Setup s) =>
+    s.ic_pending := false
+    s.ic_lvl := na
+    s.ic_bar0 := na
+    s.ic_ext := na
+    s.ic_ext_bar := na
+    true
+
+f_ic_stop(Setup s) =>
+    s.ic_active := false
+    f_ic_clear(s)
+
+f_ic_reset(Setup s) =>
+    f_ic_stop(s)
+    s.ics.clear()
+    true
+
+// 3-candle swing: middle beyond both neighbours (equal allowed). Bear = highest, bull = lowest.
+f_ic_swing(Setup s, int end_bar) =>
+    float bp = na
+    int bi = na
+    if not na(s.ic_bar0) and end_bar > s.ic_bar0
+        for m = s.ic_bar0 to end_bar - 1
+            if m < 1
+                continue
+            int om = bar_index - m
+            int ol = bar_index - (m - 1)
+            int orr = bar_index - (m + 1)
+            if om < 0 or ol < 0 or orr < 0 or om > 1990 or ol > 1990 or orr > 1990
+                continue
+            if s.bull
+                if low[om] <= low[ol] and low[om] <= low[orr]
+                    if na(bp) or low[om] < bp
+                        bp := low[om]
+                        bi := m
+            else
+                if high[om] >= high[ol] and high[om] >= high[orr]
+                    if na(bp) or high[om] > bp
+                        bp := high[om]
+                        bi := m
+    [bp, bi]
+
+f_ic_taken(Setup s) =>
+    if not f_ic_hard(s) and s.ics.size() > 0
+        for ic in s.ics
+            if not ic.taken
+                if s.bull ? low < ic.ext : high > ic.ext
+                    ic.taken := true
+    true
+
+f_ic_update(Setup s) =>
+    f_ts_track(s)
+    f_ic_taken(s)
+    if ic_show or ts_state_lbl
+        if f_ic_hard(s)
+            f_ic_stop(s)
+        else if na(s.end_bar)
+            if not s.invalid and (s.ic_active or s.ic_pending)
+                f_ic_reset(s)
+            else
+                f_ic_stop(s)
+        else if bar_index <= s.end_bar
+            if s.ic_active or s.ic_pending
+                f_ic_clear(s)
+                s.ic_active := false
+        else
+            if not s.ic_active
+                s.ic_active := true
+                f_ic_clear(s)
+            bool opp = s.bull ? close < open : close > open
+            if s.ic_pending
+                bool newx = s.bull ? low < s.ic_ext : high > s.ic_ext
+                if newx
+                    s.ic_ext := s.bull ? low : high
+                    s.ic_ext_bar := bar_index
+                    [lv, lb] = f_find_cisd(s.ic_ext_bar, s.bull ? -1 : 1)
+                    if not na(lv)
+                        s.ic_lvl := lv
+                        s.ic_bar0 := lb
+                if bar_index > s.ic_ext_bar and not na(s.ic_lvl)
+                    bool broke = s.bull ? close > s.ic_lvl : close < s.ic_lvl
+                    if broke
+                        [sp, sb] = f_ic_swing(s, bar_index)
+                        if not na(sp) and not na(sb)
+                            s.ics.push(ICCisd.new(s.ic_lvl, f_time_at(s.ic_bar0), time, sp, f_time_at(sb), false))
+                            f_ic_clear(s)
+                            if alerts_on and al_ic and f_vis(s.bull)
+                                alert(f_msg(s.bull, 'IC-CISD'), alert.freq_once_per_bar)
+                        else if not newx
+                            f_ic_clear(s)
+            else
+                if opp
+                    s.ic_pending := true
+                    s.ic_lvl := open
+                    s.ic_bar0 := bar_index
+                    s.ic_ext := s.bull ? low : high
+                    s.ic_ext_bar := bar_index
+    true
+
+// ============================================================================
+// LIQUIDITY  (first two untaken levels beyond the C2 extreme among C1, C0, C-1, C-2)
+// ============================================================================
+f_liq(Setup s, bool nw) =>
+    bool bull = s.bull
+    float c2e = bull ? high : low
+    int c2t = time
+    if not nw and candles.size() > 0
+        Candle cur = candles.first()
+        if bull ? cur.h >= high : cur.l <= low
+            c2e := bull ? cur.h : cur.l
+            c2t := bull ? cur.h_t : cur.l_t
+    float p1 = na
+    int t1 = na
+    float p2 = na
+    int t2 = na
+    float reach = c2e
+    int c1i = f_cidx(s.c1_oidx)
+    if c1i >= 0
+        for k = c1i to math.min(c1i + 3, candles.size() - 1)
+            Candle cd = candles.get(k)
+            float lv = bull ? cd.h : cd.l
+            int lt = bull ? cd.h_t : cd.l_t
+            if bull ? lv > reach : lv < reach
+                if na(p1)
+                    p1 := lv
+                    t1 := lt
+                else if na(p2)
+                    p2 := lv
+                    t2 := lt
+                reach := lv
+    if na(p1)
+        p1 := c2e
+        t1 := c2t
+    s.lq1 := p1
+    s.lq1_t := t1
+    s.lq2 := p2
+    s.lq2_t := t2
+    s.lq1_m := na
+    s.lq2_m := na
+    true
+
+f_liq_mit(Setup s) =>
+    bool bull = s.bull
+    if not na(s.lq1) and na(s.lq1_m)
+        if bull ? high >= s.lq1 : low <= s.lq1
+            s.lq1_m := time
+    if not na(s.lq2) and na(s.lq2_m)
+        if bull ? high >= s.lq2 : low <= s.lq2
+            s.lq2_m := time
+    true
+
+// ============================================================================
+// PAIR STATES, PSP, MODEL SMT, CYCLE SMT   (all evaluated on CONFIRMED bars only)
+// ============================================================================
+// Per pair: high / low of the current and the previous HTF candle (same boundaries as the model).
+f_pair_upd(PairState p, float po, float ph, float pl, float pc, int key) =>
+    if p.on and not na(po) and not na(ph) and not na(pl) and not na(pc)
+        p.seen := true
+        if na(p.key) or key != p.key
+            if p.has_cur
+                p.ph := p.h
+                p.pl := p.l
+                p.has_prev := true
+            p.o := po
+            p.h := ph
+            p.l := pl
+            p.c := pc
+            p.has_cur := true
+            p.key := key
+        else
+            p.h := math.max(p.h, ph)
+            p.l := math.min(p.l, pl)
+            p.c := pc
+    true
+
+f_pairs_update() =>
+    if candles.size() > 0
+        int k = candles.first().ot
+        f_pair_upd(pairs.get(0), pf1_o, pf1_h, pf1_l, pf1_c, k)
+        f_pair_upd(pairs.get(1), pf2_o, pf2_h, pf2_l, pf2_c, k)
+        f_pair_upd(pairs.get(2), pf3_o, pf3_h, pf3_l, pf3_c, k)
+    true
+
+// PSP: the HTF candle that just closed has the opposite colour on a correlated pair (same colour for inverse pairs)
+f_psp_judge() =>
+    if psp_on and smt_on and candles.size() > 0
+        Candle x = candles.first()
+        bool hit = false
+        if x.o != x.c
+            bool mb = x.c > x.o
+            for i = 0 to 2
+                PairState p = pairs.get(i)
+                if p.on and p.has_cur and p.key == x.ot and p.o != p.c
+                    bool pb = p.c > p.o
+                    if p.inv ? mb == pb : mb != pb
+                        hit := true
+        if hit
+            psp_times.push(x.ot)
+            if psp_times.size() > 300
+                psp_times.shift()
+    true
+
+// MODEL SMT. Called at a candle close, so a mark never appears and then vanishes.
+// kind 1: C2 just closed -> C2 vs C1 (the swept candle).  kind 2: C3 just closed -> C3 vs C2.
+// Exactly one of the two markets takes the corresponding extreme = divergence (an exact tie is not a take).
+f_smt_model(Setup s, int kind) =>
+    if smt_on and smt_model and candles.size() > 1
+        Candle cu = candles.first()
+        Candle pv = candles.get(1)
+        bool bull = s.bull
+        bool main_sw = bull ? cu.l < pv.l : cu.h > pv.h
+        string names = ''
+        for i = 0 to 2
+            PairState p = pairs.get(i)
+            if p.on and p.has_cur and p.has_prev and p.key == cu.ot
+                bool pair_sw = bull ? (p.inv ? p.h > p.ph : p.l < p.pl) : (p.inv ? p.l < p.pl : p.h > p.ph)
+                if main_sw != pair_sw
+                    names += (names == '' ? '' : '/') + p.name
+        if names != ''
+            int t1 = kind == 1 ? s.sweep_t : (bull ? pv.l_t : pv.h_t)
+            float y1 = kind == 1 ? s.sweep_px : (bull ? pv.l : pv.h)
+            int t2 = kind == 1 ? s.ext_t : (bull ? cu.l_t : cu.h_t)
+            float y2 = kind == 1 ? s.ext : (bull ? cu.l : cu.h)
+            if kind == 1
+                s.smt1_ok := true
+                s.smt1_sym := names
+                s.smt1_t1 := t1
+                s.smt1_y1 := y1
+                s.smt1_t2 := t2
+                s.smt1_y2 := y2
+            else
+                s.smt2_ok := true
+                s.smt2_sym := names
+                s.smt2_t1 := t1
+                s.smt2_y1 := y1
+                s.smt2_t2 := t2
+                s.smt2_y2 := y2
+            if alerts_on and al_smt and (smt_unbias or f_vis(bull))
+                alert(f_msg(bull, 'SMT'), alert.freq_once_per_bar)
+    true
+
+// ---- CYCLE SMT ----
+f_cyc_ok(int r) =>
+    cy_en.get(r) and cy_sec.get(r) >= tf_sec * 4 and 2 * cy_sec.get(r) / tf_sec <= win_bars
+
+f_cyc_upd(Rng r, float h, float l, int t) =>
+    if not na(h) and not na(l)
+        if na(r.ch) or h > r.ch
+            r.ch := h
+            r.ch_t := t
+        if na(r.cl) or l < r.cl
+            r.cl := l
+            r.cl_t := t
+        r.has_cur := true
+    true
+
+f_cyc_roll(Rng r) =>
+    r.ph := r.ch
+    r.pl := r.cl
+    r.ph_t := r.ch_t
+    r.pl_t := r.cl_t
+    r.has_prev := r.has_cur
+    r.ch := na
+    r.cl := na
+    r.ch_t := na
+    r.cl_t := na
+    r.has_cur := false
+    true
+
+// One live slot per (cycle, pair, direction). valid -> create / refresh, not valid -> drop.
+f_smt_slot(int r, int pi, int dir, bool valid, float ya, int ta, float yb, int tb) =>
+    int idx = r * 6 + pi * 2 + (dir == 1 ? 1 : 0)
+    SmtEv ev = live_slots.get(idx)
+    if valid and not na(ya) and not na(yb) and not na(ta) and not na(tb)
+        if na(ev)
+            seq.set(0, seq.get(0) + 1)
+            SmtEv nev = SmtEv.new(seq.get(0), r, pi + 1, dir, 1, ya, yb, ta, tb)
+            smt_events.unshift(nev)
+            live_slots.set(idx, nev)
+        else
+            ev.ya := ya
+            ev.yb := yb
+            ev.ta := ta
+            ev.tb := tb
+    else if not na(ev)
+        ev.state := 0
+        live_slots.set(idx, no_ev)
+    true
+
+// Confirmed SMT dies when the main market takes the pivot extreme afterwards
+f_smt_maint() =>
+    if smt_events.size() > 0
+        for i = smt_events.size() - 1 to 0
+            SmtEv ev = smt_events.get(i)
+            if ev.state == 2 and (ev.dir == 1 ? low < ev.yb : high > ev.yb)
+                ev.state := 3
+            if ev.state == 0 or ev.state == 3
+                smt_events.remove(i)
+    while smt_events.size() > 120
+        smt_events.pop()
+    true
+
+f_smt_cycles() =>
+    if smt_on and smt_cyc
+        for r = 0 to 12
+            if f_cyc_ok(r)
+                int key = time(cy_tf.get(r))
+                if not na(key)
+                    Rng m = cyc.get(r * 4)
+                    if na(m.key) or key != m.key
+                        // the previous cycle just closed: its live SMTs become CONFIRMED
+                        if not na(m.key)
+                            for q = 0 to 5
+                                SmtEv fe = live_slots.get(r * 6 + q)
+                                if not na(fe)
+                                    fe.state := 2
+                                    live_slots.set(r * 6 + q, no_ev)
+                                    if alerts_on and al_smt and (smt_unbias or f_vis(fe.dir == 1))
+                                        alert(f_msg(fe.dir == 1, cy_nm.get(r) + ' SMT'), alert.freq_once_per_bar)
+                        for q = 0 to 3
+                            Rng rr = cyc.get(r * 4 + q)
+                            f_cyc_roll(rr)
+                            rr.key := key
+                    f_cyc_upd(m, high, low, time)
+                    f_cyc_upd(cyc.get(r * 4 + 1), pf1_h, pf1_l, time)
+                    f_cyc_upd(cyc.get(r * 4 + 2), pf2_h, pf2_l, time)
+                    f_cyc_upd(cyc.get(r * 4 + 3), pf3_h, pf3_l, time)
+                    for i = 0 to 2
+                        PairState pst = pairs.get(i)
+                        Rng pr = cyc.get(r * 4 + 1 + i)
+                        bool bear_v = false
+                        bool bull_v = false
+                        if pst.on and m.has_cur and m.has_prev and pr.has_cur and pr.has_prev
+                            bool m_hi = m.ch > m.ph
+                            bool m_lo = m.cl < m.pl
+                            bool p_hi = pst.inv ? pr.cl < pr.pl : pr.ch > pr.ph
+                            bool p_lo = pst.inv ? pr.ch > pr.ph : pr.cl < pr.pl
+                            bear_v := m_hi != p_hi
+                            bull_v := m_lo != p_lo
+                        f_smt_slot(r, i, -1, bear_v, m.ph, m.ph_t, m.ch, m.ch_t)
+                        f_smt_slot(r, i, 1, bull_v, m.pl, m.pl_t, m.cl, m.cl_t)
+        f_smt_maint()
+    true
+
+// Pair candles aligned to each PANE's candle boundaries (built from the shared chart-timeframe feed).
+// A candle is "full" only if its first bar was seen, so a candle cut by the calculated window never makes SMT / PSP.
+f_pbank_upd(int pane, string tf, bool on) =>
+    if on
+        int key = time(tf)
+        if not na(key)
+            for i = 0 to 2
+                PairState p = pairs.get(i)
+                float po = i == 0 ? pf1_o : i == 1 ? pf2_o : pf3_o
+                float ph = i == 0 ? pf1_h : i == 1 ? pf2_h : pf3_h
+                float pl = i == 0 ? pf1_l : i == 1 ? pf2_l : pf3_l
+                float pc = i == 0 ? pf1_c : i == 1 ? pf2_c : pf3_c
+                if p.on and not na(po) and not na(ph) and not na(pl) and not na(pc)
+                    PBank b = pbanks.get(pane * 3 + i)
+                    if b.c.size() == 0 or b.c.first().ot != key
+                        b.c.unshift(PCandle.new(key, po, ph, pl, pc, b.c.size() > 0))
+                        while b.c.size() > 12
+                            b.c.pop()
+                    else
+                        PCandle q = b.c.first()
+                        q.h := math.max(q.h, ph)
+                        q.l := math.min(q.l, pl)
+                        q.c := pc
+    true
+
+// ============================================================================
+// SETUP LIFECYCLE
+// ============================================================================
+f_make(bool bull, float px, int px_t, int c1_oidx, int c2_oidx, float ext, int ext_bar, int ext_t) =>
+    Setup s = Setup.new()
+    s.bull := bull
+    s.born := bar_index
+    s.sweep_px := px
+    s.sweep_t := px_t
+    s.c1_oidx := c1_oidx
+    s.c2_oidx := c2_oidx
+    s.ext := ext
+    s.ext_bar := ext_bar
+    s.ext_t := ext_t
+    s.c2_t := ext_t
+    s.c2_y := ext
+    s.z3 := Zone.new()
+    s.z4 := Zone.new()
+    s.ics := array.new<ICCisd>()
+    [lv, lb] = f_find_cisd(ext_bar, bull ? -1 : 1)
+    if not na(lv)
+        s.lvl := lv
+        s.lvl_bar := lb
+        s.lvl_t := f_time_at(lb)
+        s.has_lvl := true
+    s
+
+// A new sweep: price takes the previous HTF candle's high (bearish) / low (bullish)
+f_detect(int side, Candle prev, bool nw) =>
+    bool bull = side == 1
+    if prev.full and (bull ? low < prev.l : high > prev.h)
+        float e = bull ? low : high
+        int eb = bar_index
+        int et = time
+        if not nw
+            Candle cur = candles.first()
+            float ce = bull ? cur.l : cur.h
+            if bull ? ce <= low : ce >= high
+                e := ce
+                eb := bull ? cur.l_idx : cur.h_idx
+                et := bull ? cur.l_t : cur.h_t
+        int c2o = nw ? bar_index : candles.first().o_idx
+        Setup s = f_make(bull, bull ? prev.l : prev.h, bull ? prev.l_t : prev.h_t, prev.o_idx, c2o, e, eb, et)
+        s.confirmed := bull ? close > prev.l : close < prev.h
+        f_liq(s, nw)
+        live.set(side, s)
+    true
+
+// C2 still forming
+f_c2(Setup s, bool nw) =>
+    bool bull = s.bull
+    if not nw
+        s.confirmed := bull ? close > s.sweep_px : close < s.sweep_px
+        bool newx = bull ? low < s.ext : high > s.ext
+        if newx
+            s.ext := bull ? low : high
+            s.ext_bar := bar_index
+            s.ext_t := time
+            s.c2_t := time
+            s.c2_y := s.ext
+            [lv, lb] = f_find_cisd(bar_index, bull ? -1 : 1)
+            if not na(lv)
+                s.lvl := lv
+                s.lvl_bar := lb
+                s.lvl_t := f_time_at(lb)
+                s.has_lvl := true
+                s.cisd_ok := false
+                s.end_bar := na
+                s.end_t := na
+                f_ic_reset(s)
+        // body break closes the CISD line; it only counts once the sweep is also back inside
+        if s.has_lvl and na(s.end_bar) and (bull ? close > s.lvl : close < s.lvl)
+            s.end_bar := bar_index
+            s.end_t := time
+        if s.confirmed and s.has_lvl and not s.cisd_ok and not na(s.end_bar)
+            s.cisd_ok := true
+        f_liq(s, false)
+    else
+        f_liq_mit(s)
+    f_ic_update(s)
+    true
+
+// C3 forming (post-C2). Returns true when this setup was replaced by a cascade.
+f_post(Setup s, int side, bool nw) =>
+    bool bull = s.bull
+    bool replaced = false
+    if not nw and candles.size() > 1
+        Candle cur = candles.first()
+        float ce = bull ? math.min(cur.l, low) : math.max(cur.h, high)
+        if bull ? ce < s.c2_ext : ce > s.c2_ext
+            Candle oc2 = candles.get(1)
+            if s.cisd_ok
+                s.invalid := true
+                f_ic_stop(s)
+                s.done := true
+                setups.unshift(s)
+                while setups.size() > 80
+                    setups.pop()
+            // old C2 becomes the new C1, the current candle the new C2
+            Setup n = f_make(bull, s.c2_ext, bull ? oc2.l_t : oc2.h_t, s.c2_oidx, cur.o_idx, bull ? low : high, bar_index, time)
+            n.confirmed := bull ? close > n.sweep_px : close < n.sweep_px
+            f_liq(n, false)
+            live.set(side, n)
+            replaced := true
+    if not replaced
+        f_liq_mit(s)
+        if not nw and s.has_lvl and not s.cisd_ok and (bull ? close > s.lvl : close < s.lvl)
+            s.cisd_ok := true
+            s.end_bar := bar_index
+            s.end_t := time
+            f_try_c3(s)
+            f_alert(s, 'Candle 2')
+        f_ic_update(s)
+    replaced
+
+// Finished setups: liquidity mitigation, C4 invalidation, IC-CISD until C4 ends
+f_hist() =>
+    for s in setups
+        if s.done
+            continue
+        f_ic_taken(s)
+        if s.cisd_ok and not na(s.liq_end_t) and time < s.liq_end_t
+            f_liq_mit(s)
+            if not s.c4_invalid and not na(s.c3_ext) and not na(s.z4.t_l) and not na(s.z4.t_r) and time < s.z4.t_r and (s.bull ? low < s.c3_ext : high > s.c3_ext)
+                s.c4_invalid := true
+                s.c4_inv_t := time_close
+                if na(s.lq1_m)
+                    s.lq1_m := time
+                if not na(s.lq2) and na(s.lq2_m)
+                    s.lq2_m := time
+            f_ic_update(s)
+        if f_ic_hard(s) and (s.invalid or s.c4_invalid or na(s.liq_end_t) or time >= s.liq_end_t)
+            s.done := true
+    true
+
+// First bar of a new HTF candle: the previous candle just closed
+f_boundary() =>
+    f_psp_judge()
+    for side = 0 to 1
+        Setup s = live.get(side)
+        if not na(s) and s.born != bar_index
+            s.htf_count += 1
+            bool bull = s.bull
+            if not s.post_c2
+                // C2 closed: is the sweep confirmed by C2's close?
+                if bull ? close[1] > s.sweep_px : close[1] < s.sweep_px
+                    Candle c2 = candles.first()
+                    s.post_c2 := true
+                    s.confirmed := true
+                    s.sweep_end_t := time
+                    s.c2_ext := bull ? c2.l : c2.h
+                    s.c2_mid := (c2.h + c2.l) / 2.0
+                    s.c2_o := c2.o
+                    s.c2_c := c2.c
+                    s.c2_h := c2.h
+                    s.c2_l := c2.l
+                    s.c3_open := open
+                    s.z3.t_l := time
+                    s.liq_end_t := htf_close_t + (htf_close_t - time)
+                    s.c2_ot := c2.ot
+                    f_smt_model(s, 1)
+                    f_try_c3(s)
+                    f_ts_track(s)
+                    if s.cisd_ok
+                        f_alert(s, 'Candle 2')
+                else
+                    live.set(side, no_setup)
+            else
+                // C3 closed: keep the setup only if the CISD printed
+                if s.cisd_ok
+                    Candle c3 = candles.first()
+                    f_smt_model(s, 2)
+                    s.liq_end_t := htf_close_t
+                    s.z3.t_r := time
+                    f_try_c4(s, c3.h, c3.l, open, time, htf_close_t)
+                    if not na(s.c3_ext) and (bull ? low < s.c3_ext : high > s.c3_ext)
+                        s.c4_invalid := true
+                        s.c4_inv_t := time_close
+                        if na(s.lq1_m)
+                            s.lq1_m := time
+                        if not na(s.lq2) and na(s.lq2_m)
+                            s.lq2_m := time
+                    f_ts_track(s)
+                    if not s.c4_invalid
+                        f_alert(s, 'Candle 4')
+                    setups.unshift(s)
+                    while setups.size() > 80
+                        setups.pop()
+                live.set(side, no_setup)
+    true
+
+f_step(bool nw) =>
+    // 0. unconfirmed sweeps do not survive a new HTF candle
+    if nw
+        for side = 0 to 1
+            Setup s0 = live.get(side)
+            if not na(s0) and s0.born != bar_index and not s0.post_c2
+                if not (s0.bull ? close[1] > s0.sweep_px : close[1] < s0.sweep_px)
+                    live.set(side, no_setup)
+    // 1. finished setups
+    f_hist()
+    // 2. live tracking (previous HTF candle is the one being swept)
+    int pidx = nw ? 0 : 1
+    if candles.size() > pidx
+        Candle prev = candles.get(pidx)
+        for side = 0 to 1
+            Setup s = live.get(side)
+            if na(s)
+                f_detect(side, prev, nw)
+            else if not s.post_c2
+                f_c2(s, nw)
+            else
+                f_post(s, side, nw)
+    // 3. HTF candle just closed: C2 / C3 hand-over
+    if nw
+        f_boundary()
+    // 4. new HTF candle
+    if nw or candles.size() == 0
+        Candle c = Candle.new(o = open, h = high, l = low, c = close, ot = time, o_idx = bar_index, h_idx = bar_index, l_idx = bar_index, h_t = time, l_t = time, full = nw, lbl = f_clabel(time))
+        candles.unshift(c)
+        while candles.size() > math.max(proj_n, 8)
+            candles.pop()
+    // 5. extend the forming candle
+    if candles.size() > 0
+        Candle c0 = candles.first()
+        if high > c0.h
+            c0.h := high
+            c0.h_idx := bar_index
+            c0.h_t := time
+        if low < c0.l
+            c0.l := low
+            c0.l_idx := bar_index
+            c0.l_t := time
+        c0.c := close
+    f_pairs_update()
+    f_smt_cycles()
+    f_pbank_upd(0, p1_tf, smt_on and (pane_smt or pane_psp) and pk1_draw)
+    f_pbank_upd(1, p2_tf, smt_on and (pane_smt or pane_psp) and pk2_draw)
+    f_pbank_upd(2, p3_tf, smt_on and (pane_smt or pane_psp) and pk3_draw)
+    true
+
+// ============================================================================
+// KEY LEVELS + DOL / ADR DATA
+// ============================================================================
+// Key levels: previous completed candle of the source timeframe (non-repainting: [1] with lookahead on)
+f_key_ctx() =>
+    [high[1], low[1], open, time[1], time, high, low]
+
+string kl_tf = kl_source == '4H' ? '240' : kl_source == '6H' ? '360' : kl_source == '7H' ? '420' : 'D'
+bool kl_on = kl_show and (kl_hi or kl_lo or kl_op or kl_eq) and tf_sec < timeframe.in_seconds(kl_tf)
+
+f_key_req(bool on) =>
+    if on
+        request.security(syminfo.tickerid, kl_tf, f_key_ctx(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on, calc_bars_count = 300)
+    else
+        [float(na), float(na), float(na), int(na), int(na), float(na), float(na)]
+
+[kl_ph, kl_pl, kl_open, kl_pt, kl_ct, kl_curh, kl_curl] = f_key_req(kl_on)
+
+// Time of the candle that made the previous period's high / low (tracked on the chart's own bars).
+// The PRICE always comes from the request above; the tracked TIME is used only when it matches that price,
+// otherwise the line falls back to the previous period's open.
+// ks_hh / ks_hl = the bar that TOOK the previous high / low in the current period (the line stops there).
+var float ks_ch = na
+var float ks_cl = na
+var int ks_cht = na
+var int ks_clt = na
+var float ks_ph = na
+var float ks_pl = na
+var int ks_pht = na
+var int ks_plt = na
+var int ks_key = na
+var int ks_hh = na
+var int ks_hl = na
+if kl_on and barstate.isconfirmed
+    int ks_k = time(kl_tf)
+    if not na(ks_k)
+        if na(ks_key) or ks_k != ks_key
+            if not na(ks_key)
+                ks_ph := ks_ch
+                ks_pl := ks_cl
+                ks_pht := ks_cht
+                ks_plt := ks_clt
+            ks_ch := high
+            ks_cl := low
+            ks_cht := time
+            ks_clt := time
+            ks_hh := na
+            ks_hl := na
+            ks_key := ks_k
+        else
+            if high > ks_ch
+                ks_ch := high
+                ks_cht := time
+            if low < ks_cl
+                ks_cl := low
+                ks_clt := time
+        if na(ks_hh) and not na(kl_ph) and high >= kl_ph
+            ks_hh := time
+        if na(ks_hl) and not na(kl_pl) and low <= kl_pl
+            ks_hl := time
+
+// DOL / ADR: ONE daily request per asset (chart + the SMT pairs). Developing high / low come from the
+// chart-timeframe feed that is already loaded, so nothing leaks from the future.
+f_dol_ctx(int len) =>
+    float rng = high - low
+    float a = ta.sma(rng, len)[1]
+    [high[1], low[1], open, a, time]
+
+f_dol_req(string sym, bool on, int len) =>
+    if on
+        request.security(sym, 'D', f_dol_ctx(len), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true, calc_bars_count = 300)
+    else
+        [float(na), float(na), float(na), float(na), int(na)]
+
+bool dol_tf_ok = chart.is_standard and tf_sec <= 86400
+bool dol_chart_on = dol_tf_ok and (dol_show or adr_up_show or adr_lo_show)
+bool dol_p1 = dol_tf_ok and dol_show and on1
+bool dol_p2 = dol_tf_ok and dol_show and on2
+bool dol_p3 = dol_tf_ok and dol_show and on3
+[dc_pdh, dc_pdl, dc_op, dc_adr, dc_dt] = f_dol_req(syminfo.tickerid, dol_chart_on, adr_len)
+[d1_pdh, d1_pdl, d1_op, d1_adr, d1_dt] = f_dol_req(sym1, dol_p1, adr_len)
+[d2_pdh, d2_pdl, d2_op, d2_adr, d2_dt] = f_dol_req(sym2, dol_p2, adr_len)
+[d3_pdh, d3_pdl, d3_op, d3_adr, d3_dt] = f_dol_req(sym3, dol_p3, adr_len)
+
+f_dol_upd(DolAsset a, bool on, string nm, float pdh, float pdl, float op, float adr, int dt, float h, float l) =>
+    a.on := on and not na(dt)
+    a.name := nm
+    a.newday := false
+    if a.on
+        if na(a.dt) or dt != a.dt
+            a.dt := dt
+            a.dh := na
+            a.dl := na
+            a.newday := true
+        if not na(h) and not na(l)
+            a.dh := na(a.dh) ? h : math.max(a.dh, h)
+            a.dl := na(a.dl) ? l : math.min(a.dl, l)
+        a.pdh := pdh
+        a.pdl := pdl
+        a.dopen := op
+        a.adr := adr
+    true
+
+// ADR projection of the forming day; "reached" latches until the next day
+f_adr_state(DolAsset a) =>
+    if a.newday
+        a.up_hit := false
+        a.dn_hit := false
+    bool ok = a.on and not na(a.adr) and a.adr > 0 and not na(a.dh) and not na(a.dl)
+    a.up := ok ? (adr_mode == 'Open' ? a.dopen + a.adr * 0.5 : a.dl + a.adr) : na
+    a.dn := ok ? (adr_mode == 'Open' ? a.dopen - a.adr * 0.5 : a.dh - a.adr) : na
+    if ok
+        if a.dh >= a.up
+            a.up_hit := true
+        if a.dl <= a.dn
+            a.dn_hit := true
+    true
+
+if barstate.isconfirmed
+    f_dol_upd(dol.get(0), dol_chart_on, f_symname(syminfo.tickerid), dc_pdh, dc_pdl, dc_op, dc_adr, dc_dt, high, low)
+    f_dol_upd(dol.get(1), dol_p1, pr1.name, d1_pdh, d1_pdl, d1_op, d1_adr, d1_dt, pf1_h, pf1_l)
+    f_dol_upd(dol.get(2), dol_p2, pr2.name, d2_pdh, d2_pdl, d2_op, d2_adr, d2_dt, pf2_h, pf2_l)
+    f_dol_upd(dol.get(3), dol_p3, pr3.name, d3_pdh, d3_pdl, d3_op, d3_adr, d3_dt, pf3_h, pf3_l)
+    f_adr_state(dol.get(0))
+
+DolAsset dca = dol.get(0)
+bool c_pdh_taken = dca.on and not na(dca.pdh) and not na(dca.dh) and dca.dh >= dca.pdh
+bool c_pdl_taken = dca.on and not na(dca.pdl) and not na(dca.dl) and dca.dl <= dca.pdl
+bool c_adr_hit = dca.on and (dca.up_hit or dca.dn_hit)
+alertcondition(alerts_on and c_pdh_taken and (dca.newday or not c_pdh_taken[1]), 'DOL - PDH taken', 'Previous day high taken on {{ticker}}')
+alertcondition(alerts_on and c_pdl_taken and (dca.newday or not c_pdl_taken[1]), 'DOL - PDL taken', 'Previous day low taken on {{ticker}}')
+alertcondition(alerts_on and c_adr_hit and (dca.newday or not c_adr_hit[1]), 'DOL - ADR reached', 'ADR reached on {{ticker}} - volatility may decline')
+
+string dol_eff_pos = dol_pos == status_pos and show_status ? (status_pos == position.bottom_right ? position.bottom_left : position.bottom_right) : dol_pos
+
+// ============================================================================
+// DRAWING  (pooled objects, redrawn on the last bar only)
+// ============================================================================
+// Every label goes through f_lab_t (chart, time based) or f_lab_i (projection / panes, bar based).
+// Both put the label next to its anchor and then push it away (up or down by one label height) while it
+// would overlap a label that was placed earlier. Pine cannot measure pixels, so the label height and
+// width are estimated from the ATR and the text length; the "Layout" settings tune the estimate.
+type LS
+    bool show
+    string size
+    color col
+    color col2
+    float dist
+    bool flip
+    bool bold
+    string pos
+
+type Reg
+    array<float> x1
+    array<float> x2
+    array<float> y1
+    array<float> y2
+
+float atr_u = nz(ta.atr(20), syminfo.mintick * 20)
+color no_col = color(na)
+var Reg rg_t = Reg.new(array.new<float>(), array.new<float>(), array.new<float>(), array.new<float>())
+var Reg rg_i = Reg.new(array.new<float>(), array.new<float>(), array.new<float>(), array.new<float>())
+
+var LS ls_c2 = LS.new(lbl_c2, l_c2_size, l_c2_auto ? col_text : l_c2_col, l_c2_auto ? col_text : l_c2_col, l_c2_dist, l_c2_pos == 'Inside', l_c2_bold, l_c2_pos)
+var LS ls_c3 = LS.new(lbl_c3, l_c3_size, l_c3_auto ? col_text : l_c3_col, l_c3_auto ? col_text : l_c3_col, l_c3_dist, l_c3_pos == 'Inside', l_c3_bold, l_c3_pos)
+var LS ls_c4 = LS.new(lbl_c4, l_c4_size, l_c4_auto ? col_text : l_c4_col, l_c4_auto ? col_text : l_c4_col, l_c4_dist, l_c4_pos == 'Inside', l_c4_bold, l_c4_pos)
+var LS ls_smtm = LS.new(lb_smtm, l_smtm_size, l_smtm_auto ? smt_col : l_smtm_col, l_smtm_auto ? smt_col : l_smtm_col, l_smtm_dist, l_smtm_pos == 'Inside', l_smtm_bold, l_smtm_pos)
+var LS ls_smtc = LS.new(lb_smtc, l_smtc_size, l_smtc_auto ? smt_col : l_smtc_col, l_smtc_auto ? smt_col : l_smtc_col, l_smtc_dist, l_smtc_pos == 'Inside', l_smtc_bold, l_smtc_pos)
+var LS ls_psp = LS.new(pane_psp, l_psp_size, l_psp_auto ? smt_col : l_psp_col, l_psp_auto ? smt_col : l_psp_col, l_psp_dist, l_psp_pos == 'Inside', l_psp_bold, l_psp_pos)
+var LS ls_seq = LS.new(true, l_seq_size, l_seq_auto ? col_cisd_bull : l_seq_col, l_seq_auto ? col_cisd_bear : l_seq_col, l_seq_dist, l_seq_pos == 'Inside', l_seq_bold, l_seq_pos)
+var LS ls_time = LS.new(lb_time, l_time_size, l_time_auto ? col_text : l_time_col, l_time_auto ? col_text : l_time_col, l_time_dist, false, l_time_bold, l_time_pos)
+var LS ls_name = LS.new(lb_name_show, l_name_size, l_name_auto ? col_text : l_name_col, l_name_auto ? col_text : l_name_col, l_name_dist, false, l_name_bold, l_name_pos)
+var LS ls_tmr = LS.new(lb_tmr_show, l_tmr_size, l_tmr_auto ? col_text : l_tmr_col, l_tmr_auto ? col_text : l_tmr_col, l_tmr_dist, false, l_tmr_bold, '')
+var LS ls_open = LS.new(open_lbl, l_open_size, l_open_auto ? col_text : l_open_col, l_open_auto ? col_text : l_open_col, 0.0, l_open_pos == 'Inside', l_open_bold, l_open_pos)
+var LS ls_key = LS.new(kl_lbl, l_key_size, l_key_auto ? col_text : l_key_col, l_key_auto ? col_text : l_key_col, 0.0, l_key_pos == 'Inside', l_key_bold, l_key_pos)
+var LS ls_adr = LS.new(adr_lbl, l_adr_size, l_adr_auto ? col_text : l_adr_col, l_adr_auto ? col_text : l_adr_col, 0.0, l_adr_pos == 'Inside', l_adr_bold, l_adr_pos)
+var LS ls_ic = LS.new(true, ic_dot_size, col_text, col_text, ic_dot_dist, false, false, '')
+
+f_szf(string sz) =>
+    sz == size.tiny ? 0.7 : sz == size.small ? 0.9 : sz == size.normal ? 1.2 : sz == size.large ? 1.6 : 2.4
+
+f_cwf(string sz) =>
+    sz == size.tiny ? 0.55 : sz == size.small ? 0.7 : sz == size.normal ? 0.85 : sz == size.large ? 1.1 : 1.6
+
+f_reg_clear(Reg r) =>
+    r.x1.clear()
+    r.x2.clear()
+    r.y1.clear()
+    r.y2.clear()
+    true
+
+// Place a label rectangle: while it overlaps a registered one, move it away by one label height.
+// Returns the final anchor y and registers the rectangle.
+f_fit(Reg r, float xa, float xb, float y, int dir, float h, bool mid) =>
+    float yy = y
+    for k = 1 to lay_tries
+        float ya = mid ? yy - h / 2 : (dir > 0 ? yy : yy - h)
+        float yb = ya + h
+        bool hit = false
+        if r.x1.size() > 0
+            for i = 0 to r.x1.size() - 1
+                if xa < r.x2.get(i) and xb > r.x1.get(i) and ya < r.y2.get(i) and yb > r.y1.get(i)
+                    hit := true
+                    break
+        if not hit or not lay_on
+            break
+        yy += dir * h * 1.05
+    float fa = mid ? yy - h / 2 : (dir > 0 ? yy : yy - h)
+    r.x1.push(xa)
+    r.x2.push(xb)
+    r.y1.push(fa)
+    r.y2.push(fa + h)
+    yy
+
+f_pl(Pool p, int t1, float y1, int t2, float y2, color c, string st, int w) =>
+    if not (na(t1) or na(t2) or na(y1) or na(y2))
+        if p.il < p.ln.size()
+            line l = p.ln.get(p.il)
+            line.set_xy1(l, t1, y1)
+            line.set_xy2(l, t2, y2)
+            line.set_color(l, c)
+            line.set_style(l, st)
+            line.set_width(l, w)
+        else if line.all.size() < 330
+            p.ln.push(line.new(t1, y1, t2, y2, xloc = xloc.bar_time, color = c, style = st, width = w))
+        p.il += 1
+    true
+
+f_pb(Pool p, int t1, float top, int t2, float bot, color bg, color bd, int bw) =>
+    if not (na(t1) or na(t2) or na(top) or na(bot))
+        if p.ix < p.bx.size()
+            box b = p.bx.get(p.ix)
+            box.set_lefttop(b, t1, top)
+            box.set_rightbottom(b, t2, bot)
+            box.set_bgcolor(b, bg)
+            box.set_border_color(b, bw > 0 ? bd : na)
+            box.set_border_width(b, math.max(bw, 1))
+        else if box.all.size() < 400
+            p.bx.push(box.new(t1, top, t2, bot, xloc = xloc.bar_time, border_color = bw > 0 ? bd : na, border_width = math.max(bw, 1), bgcolor = bg))
+        p.ix += 1
+    true
+
+f_pt(Pool p, int t, float y, string txt, color tc, string st, string sz, bool bold) =>
+    if not (na(t) or na(y))
+        if p.ib < p.lb.size()
+            label l = p.lb.get(p.ib)
+            label.set_xy(l, t, y)
+            label.set_text(l, txt)
+            label.set_textcolor(l, tc)
+            label.set_style(l, st)
+            label.set_size(l, sz)
+            label.set_text_formatting(l, bold ? text.format_bold : text.format_none)
+        else if label.all.size() < 330
+            p.lb.push(label.new(t, y, txt, xloc = xloc.bar_time, yloc = yloc.price, color = color.new(color.white, 100), style = st, textcolor = tc, size = sz, text_formatting = bold ? text.format_bold : text.format_none))
+        p.ib += 1
+    true
+
+f_end(Pool p) =>
+    if p.il < p.ln.size()
+        for i = p.il to p.ln.size() - 1
+            line.set_color(p.ln.get(i), na)
+    if p.ix < p.bx.size()
+        for i = p.ix to p.bx.size() - 1
+            box.set_bgcolor(p.bx.get(i), na)
+            box.set_border_color(p.bx.get(i), na)
+    if p.ib < p.lb.size()
+        for i = p.ib to p.lb.size() - 1
+            label.set_text(p.lb.get(i), '')
+    true
+
+// dir0: +1 label ABOVE the anchor, -1 BELOW.  xm: 0 centred on x, 1 body to the right of x, 2 body to the left of x.
+f_lab_t(Pool p, int t, float y, string txt, LS s, int dir0, int xm, color cov) =>
+    if s.show and not na(t) and not na(y) and str.length(txt) > 0
+        int dir = s.flip and xm == 0 ? -dir0 : dir0
+        float h = lay_h * atr_u * f_szf(s.size)
+        float wms = lay_w * f_cwf(s.size) * str.length(txt) * bar_ms
+        float xa = xm == 0 ? t - wms / 2 : xm == 1 ? t : t - wms
+        float y0 = xm == 0 ? y + dir * atr_u * s.dist : y
+        float yy = f_fit(rg_t, xa, xa + wms, y0, dir, h, xm != 0)
+        string st = xm == 1 ? label.style_label_left : xm == 2 ? label.style_label_right : dir > 0 ? label.style_label_down : label.style_label_up
+        f_pt(p, t, yy, txt, na(cov) ? s.col : cov, st, s.size, s.bold)
+    true
+
+f_lab_i(int x, float y, string txt, LS s, int dir0, int xm, color cov) =>
+    if s.show and not na(x) and not na(y) and str.length(txt) > 0
+        int dir = s.flip and xm == 0 ? -dir0 : dir0
+        float h = lay_h * atr_u * f_szf(s.size)
+        float wb = lay_w * f_cwf(s.size) * str.length(txt)
+        float xa = xm == 0 ? x - wb / 2 : xm == 1 ? x : x - wb
+        float y0 = xm == 0 ? y + dir * atr_u * s.dist : y
+        float yy = f_fit(rg_i, xa, xa + wb, y0, dir, h, xm != 0)
+        string st = xm == 1 ? label.style_label_left : xm == 2 ? label.style_label_right : dir > 0 ? label.style_label_down : label.style_label_up
+        pj_lb.push(label.new(x, yy, txt, color = color.new(color.white, 100), style = st, textcolor = na(cov) ? s.col : cov, size = s.size, text_formatting = s.bold ? text.format_bold : text.format_none))
+    true
+
+// ---- HTF headers: collected per pane, then drawn on ONE common row ----
+type Hdr
+    int x
+    string nm
+    string tm
+
+var array<Hdr> hdrs = array.new<Hdr>()
+var array<float> hd_ext = array.from(float(na), float(na))   // [highest, lowest]
+
+f_ntag_i(int x, float top, float bot, string nm, string tm) =>
+    hdrs.push(Hdr.new(x, nm, tm))
+    hd_ext.set(0, na(hd_ext.get(0)) ? top : math.max(hd_ext.get(0), top))
+    hd_ext.set(1, na(hd_ext.get(1)) ? bot : math.min(hd_ext.get(1), bot))
+    true
+
+f_hlab(int x, float y, string txt, string st, color c, string sz, bool bold) =>
+    pj_lb.push(label.new(x, y, txt, color = color.new(color.white, 100), style = st, textcolor = c, size = sz, text_formatting = bold ? text.format_bold : text.format_none))
+    true
+
+f_draw_headers() =>
+    if hdrs.size() > 0
+        float top = hd_ext.get(0)
+        float bot = hd_ext.get(1)
+        // stay clear of every label already placed (time, C1/C2, PSP)
+        if rg_i.y1.size() > 0
+            top := math.max(top, array.max(rg_i.y2))
+            bot := math.min(bot, array.min(rg_i.y1))
+        top += atr_u * ls_name.dist
+        bot -= atr_u * ls_name.dist
+        bool up_on = ls_name.pos == 'Top' or ls_name.pos == 'Both'
+        bool dn_on = ls_name.pos == 'Bottom' or ls_name.pos == 'Both'
+        color tc = l_tmr_auto ? color.new(ls_tmr.col, 30) : ls_tmr.col
+        for h in hdrs
+            // highlight the panes that agree with the Auto bias
+            bool agrees = bias_auto and bias_dir != 0 and ((h.nm == f_tfname(p1_tf) and vote1 == bias_dir) or (h.nm == f_tfname(p2_tf) and vote2 == bias_dir) or (h.nm == f_tfname(p3_tf) and vote3 == bias_dir))
+            color nc = agrees ? (bias_dir == 1 ? col_cisd_bull : col_cisd_bear) : ls_name.col
+            bool both = ls_name.show and ls_tmr.show
+            if up_on
+                if ls_name.show
+                    f_hlab(h.x, top, h.nm + (both ? '\n ' : ''), label.style_label_down, nc, ls_name.size, ls_name.bold)
+                if ls_tmr.show
+                    f_hlab(h.x, top, h.tm, label.style_label_down, tc, ls_tmr.size, ls_tmr.bold)
+            if dn_on
+                if ls_name.show
+                    f_hlab(h.x, bot, (both ? ' \n' : '') + h.nm, label.style_label_up, nc, ls_name.size, ls_name.bold)
+                if ls_tmr.show
+                    f_hlab(h.x, bot, h.tm, label.style_label_up, tc, ls_tmr.size, ls_tmr.bold)
+    hdrs.clear()
+    hd_ext.set(0, na)
+    hd_ext.set(1, na)
+    true
+// ---- the model on the chart ----
+f_draw_setup(Setup s, bool is_live) =>
+    bool bull = s.bull
+    color ccol = bull ? col_cisd_bull : col_cisd_bear
+    color zcol = bull ? col_ez_bull : col_ez_bear
+    int d0 = bull ? -1 : 1
+    bool full_model = s.post_c2 and s.cisd_ok
+
+    if sweep_show and not s.invalid
+        f_pl(pool, s.sweep_t, s.sweep_px, s.post_c2 ? s.sweep_end_t : time, s.sweep_px, col_sweep, f_ls(sweep_ls), sweep_w)
+
+    if cisd_show and s.cisd_ok and s.has_lvl
+        f_pl(pool, s.lvl_t, s.lvl, s.end_t + bar_ms, s.lvl, ccol, f_ls(cisd_ls), cisd_w)
+
+    if ic_show and s.cisd_ok and s.ics.size() > 0
+        for ic in s.ics
+            color icol = ic.taken ? ic_taken_col : ccol
+            f_pl(pool, ic.t1, ic.level, ic.t2, ic.level, icol, f_ls(ic_ls), ic_w)
+            f_lab_t(pool, ic.ext_t, ic.ext, ic_dot_sym, ls_ic, d0, 0, icol)
+
+    if eq_show and not s.invalid and s.post_c2
+        if not na(s.c2_mid) and not na(s.z3.t_l)
+            int r3 = f_zr(s.z3.t_r)
+            if r3 > s.z3.t_l
+                f_pl(pool, s.z3.t_l, s.c2_mid, r3, s.c2_mid, col_eq, f_ls(eq_ls), eq_w)
+        if not na(s.c3_mid) and not na(s.z4.t_l)
+            int r4 = s.c4_invalid and not na(s.c4_inv_t) ? s.c4_inv_t : f_zr(s.z4.t_r)
+            if r4 > s.z4.t_l
+                f_pl(pool, s.z4.t_l, s.c3_mid, r4, s.c3_mid, s.c4_invalid ? col_inv : col_eq, f_ls(eq_ls), eq_w)
+
+    if ez_show and not s.invalid
+        if s.z3.valid and not na(s.z3.t_l)
+            f_pb(pool, s.z3.t_l, s.z3.top, f_zr(s.z3.t_r), s.z3.bot, zcol, ez_bd_col, ez_bd_w)
+        if s.z4.valid and not s.c4_invalid and not na(s.z4.t_l)
+            f_pb(pool, s.z4.t_l, s.z4.top, f_zr(s.z4.t_r), s.z4.bot, zcol, ez_bd_col, ez_bd_w)
+
+    if liq_show and s.cisd_ok and not s.invalid and not na(s.lq1)
+        int lim = na(s.liq_end_t) ? time : math.min(time, s.liq_end_t)
+        f_pl(pool, s.lq1_t, s.lq1, not na(s.lq1_m) ? s.lq1_m : lim, s.lq1, col_liq, f_ls(liq_ls), liq_w)
+        if not na(s.lq2)
+            f_pl(pool, s.lq2_t, s.lq2, not na(s.lq2_m) ? s.lq2_m : lim, s.lq2, col_liq, f_ls(liq_ls), liq_w)
+
+    if smt_on and smt_model and not s.invalid
+        if s.smt1_ok
+            f_pl(pool, s.smt1_t1, s.smt1_y1, s.smt1_t2, s.smt1_y2, smt_col, f_ls(smt_ls), smt_w)
+            f_lab_t(pool, int(math.round((s.smt1_t1 + s.smt1_t2) / 2.0)), (s.smt1_y1 + s.smt1_y2) / 2.0, s.smt1_sym, ls_smtm, d0, 0, no_col)
+        if s.smt2_ok
+            f_pl(pool, s.smt2_t1, s.smt2_y1, s.smt2_t2, s.smt2_y2, smt_col, f_ls(smt_ls), smt_w)
+            f_lab_t(pool, int(math.round((s.smt2_t1 + s.smt2_t2) / 2.0)), (s.smt2_y1 + s.smt2_y2) / 2.0, s.smt2_sym, ls_smtm, d0, 0, no_col)
+
+    // labels last so lines are never hidden by them; each one is pushed clear of the others
+    if full_model
+        f_lab_t(pool, s.c2_t, s.c2_y, s.invalid ? 'xC2' : 'C2' + f_psp(s.c2_ot), ls_c2, d0, 0, s.invalid ? col_inv : no_col)
+    if not s.invalid
+        if s.z3.valid and not na(s.z3.t_l)
+            f_lab_t(pool, s.z3.t_l + bar_ms, bull ? s.z3.bot : s.z3.top, 'C3' + f_psp(s.z3.t_l) + f_zs2(s.z3), ls_c3, d0, 0, no_col)
+        if s.z4.valid and not na(s.z4.t_l)
+            f_lab_t(pool, s.z4.t_l + bar_ms, bull ? s.z4.bot : s.z4.top, s.c4_invalid ? 'xC4' : 'C4' + f_psp(s.z4.t_l) + f_zs2(s.z4), ls_c4, d0, 0, s.c4_invalid ? col_inv : no_col)
+    true
+
+// Fair Value Gaps between CLOSED candles (the newest candle may still be forming)
+f_fvg(array<Candle> cs, int n, int x0, int step, int w, bool chk_full) =>
+    if pane_fvg and n >= 3
+        for i = 0 to n - 3
+            Candle c3 = cs.get(i)
+            Candle c2 = cs.get(i + 1)
+            Candle c1 = cs.get(i + 2)
+            if not chk_full or c1.full
+                int x2r = x0 + step * (n - 1 - (i + 1)) + w
+                int x3l = x0 + step * (n - 1 - i)
+                int xr = i == 0 ? x3l : x3l + w
+                if c3.l > c1.h
+                    pj_bx.push(box.new(x2r, c3.l, xr, c1.h, border_color = na, bgcolor = color.new(fvg_bull_col, fvg_alpha)))
+                if c3.h < c1.l
+                    pj_bx.push(box.new(x2r, c1.l, xr, c3.h, border_color = na, bgcolor = color.new(fvg_bear_col, fvg_alpha)))
+    true
+
+// ---- the model HTF projection candles ----
+f_proj() =>
+    for b in pj_bx
+        box.delete(b)
+    pj_bx.clear()
+    for l in pj_ln
+        line.delete(l)
+    pj_ln.clear()
+    for lb in pj_lb
+        label.delete(lb)
+    pj_lb.clear()
+    int n = math.min(candles.size(), proj_n)
+    int endx = bar_index + proj_off
+    pjinfo.set(3, 0)
+    if proj_show and n > 0
+        int w = proj_size == 'Small' ? 2 : proj_size == 'Normal' ? 4 : 6
+        int step = w + 1
+        endx := bar_index + proj_off + step * n + pane_gap
+        pjinfo.set(0, bar_index + proj_off)
+        pjinfo.set(1, step)
+        pjinfo.set(2, w)
+        pjinfo.set(3, n)
+        float top = na
+        float bot = na
+        bool tabove = ls_time.pos == 'Above'
+        for k = 0 to n - 1
+            int ci = n - 1 - k
+            Candle cd = candles.get(ci)
+            float h = cd.h
+            float l = cd.l
+            float c = cd.c
+            if ci == 0
+                h := math.max(h, high)
+                l := math.min(l, low)
+                c := close
+            int xl = bar_index + proj_off + step * k
+            int xr = xl + w
+            int xw = xl + int(w / 2)
+            bool up = c > cd.o
+            float bt = math.max(cd.o, c)
+            float bb = math.min(cd.o, c)
+            pj_bx.push(box.new(xl, bt, xr, bb, border_color = col_wick, bgcolor = up ? col_bull_body : col_bear_body))
+            pj_ln.push(line.new(xw, h, xw, bt, color = col_wick, width = proj_wick_w))
+            pj_ln.push(line.new(xw, bb, xw, l, color = col_wick, width = proj_wick_w))
+            top := na(top) ? h : math.max(top, h)
+            bot := na(bot) ? l : math.min(bot, l)
+            if pane_psp and psp_on and smt_on and ci > 0 and psp_times.includes(cd.ot)
+                f_lab_i(xw, h, 'PSP', ls_psp, 1, 0, no_col)
+            f_lab_i(xw, tabove ? h : l, cd.lbl, ls_time, tabove ? 1 : -1, 0, no_col)
+        if open_show
+            Candle c0 = candles.first()
+            int ox = bar_index + proj_off + step * (n - 1)
+            pj_ln.push(line.new(c0.o_idx, c0.o, ox, c0.o, color = open_col, style = f_ls(open_style), width = open_w))
+            f_lab_i(ox, c0.o, f_tfname(htf_tf) + ' O', ls_open, 1, ls_open.flip ? 1 : 2, no_col)
+        f_fvg(candles, n, bar_index + proj_off, step, w, true)
+        if eq_show and eq_pane_mode == 'All candles' and n > 1
+            for k = 1 to n - 1
+                Candle ce = candles.get(k)
+                float mid = (ce.h + ce.l) / 2.0
+                int xa = bar_index + proj_off + step * (n - 1 - k) + int(w / 2)
+                int xb = bar_index + proj_off + step * (n - k) + w
+                pj_ln.push(line.new(xa, mid, xb, mid, color = col_eq, style = f_ls(eq_ls), width = eq_w))
+
+        int lx = bar_index + proj_off + int(step * (n - 1) / 2)
+        int rem = na(htf_close_t) ? 0 : htf_close_t - (barstate.isrealtime ? timenow : time_close)
+        f_ntag_i(lx, top, bot, f_tfname(htf_tf), f_hms(rem))
+    endx
+
+f_pairs_txt() =>
+    string s = ''
+    for i = 0 to 2
+        PairState p = pairs.get(i)
+        if p.on
+            s += (s == '' ? '' : ', ') + p.name + (p.seen ? '' : ' ✗')
+    s == '' ? 'none' : s
+
+f_cyc_txt() =>
+    string s = ''
+    for r = 0 to 12
+        if f_cyc_ok(r)
+            s += (s == '' ? '' : ' ') + cy_nm.get(r)
+    s == '' ? 'none fit the window' : s
+
+var table tbl = table.new(status_pos, 1, 6, bgcolor = color.new(color.black, 100), border_width = 0)
+
+f_status() =>
+    if show_status
+        string bt = bias_dir == 1 ? 'BULLISH' : bias_dir == -1 ? 'BEARISH' : 'NO BIAS'
+        color bc = bias_dir == 1 ? col_cisd_bull : bias_dir == -1 ? col_cisd_bear : status_col
+        string pv = (p1_on ? (vote1 == 1 ? '▲' : vote1 == -1 ? '▼' : '•') : '–') + ' ' + (p2_on ? (vote2 == 1 ? '▲' : vote2 == -1 ? '▼' : '•') : '–') + ' ' + (p3_on ? (vote3 == 1 ? '▲' : vote3 == -1 ? '▼' : '•') : '–')
+        table.cell(tbl, 0, 0, valid_htf ? 'Model ' + f_tfname(timeframe.period) + '-' + f_tfname(htf_tf) : 'No valid HTF for this chart', text_color = status_col, text_size = status_size)
+        table.cell(tbl, 0, 1, 'Bias: ' + bt + (bias_auto ? ' (Auto)' : ' (' + bias_mode + ')'), text_color = bc, text_size = status_size)
+        table.cell(tbl, 0, 2, bias_auto ? 'Panes ' + pv : 'Panes off', text_color = status_col, text_size = status_size)
+        table.cell(tbl, 0, 3, 'Window ' + str.tostring(win_bars) + ' bars', text_color = status_col, text_size = size.tiny)
+        table.cell(tbl, 0, 4, smt_on ? 'SMT pairs: ' + f_pairs_txt() : 'SMT off', text_color = status_col, text_size = size.tiny)
+        table.cell(tbl, 0, 5, smt_on and smt_cyc ? 'SMT cycles: ' + f_cyc_txt() : '', text_color = status_col, text_size = size.tiny)
+    true
+
+// ---- HTF PANES (candles parsed from the packed string, last bar only) ----
+f_pfind(PBank b, int ot) =>
+    PCandle r = na
+    for pc in b.c
+        if pc.ot == ot
+            r := pc
+            break
+    r
+
+f_clab(int t, float sec) =>
+    sec >= 2592000 ? str.format_time(t, 'MMM', 'America/New_York') : sec >= 604800 ? str.format_time(t, 'MMM d', 'America/New_York') : sec >= 86400 ? str.format_time(t, 'EEE', 'America/New_York') : str.format_time(t, 'HH:mm', 'America/New_York')
+
+f_parse(string s) =>
+    array<Candle> out = array.new<Candle>()
+    if str.length(s) > 0
+        array<string> rows = str.split(s, ';')
+        for rw in rows
+            if str.length(rw) > 8
+                array<string> f = str.split(rw, ',')
+                if f.size() >= 5
+                    float o = str.tonumber(f.get(0))
+                    float h = str.tonumber(f.get(1))
+                    float l = str.tonumber(f.get(2))
+                    float c = str.tonumber(f.get(3))
+                    float t = str.tonumber(f.get(4))
+                    if not na(o) and not na(h) and not na(l) and not na(c) and not na(t)
+                        out.push(Candle.new(o = o, h = h, l = l, c = c, ot = int(t), lbl = ''))
+    out
+
+// newest valid sweep pair (same rule as the bias vote); index 0 = forming candle. Returns [k of C2, dir]
+f_pane_pair(array<Candle> cs) =>
+    int kk = -1
+    int dr = 0
+    int n = cs.size()
+    if n >= 3
+        for k = 1 to math.min(4, n - 2)
+            if kk < 0
+                Candle c2 = cs.get(k)
+                Candle c1 = cs.get(k + 1)
+                bool lowSw = c2.l < c1.l and c2.c > c1.l
+                bool highSw = c2.h > c1.h and c2.c < c1.h
+                if lowSw != highSw
+                    bool alive = true
+                    if k > 1
+                        for m = 1 to k - 1
+                            Candle nw = cs.get(m)
+                            alive := alive and (lowSw ? (nw.l >= c2.l and nw.c >= c1.l) : (nw.h <= c2.h and nw.c <= c1.h))
+                    if alive
+                        kk := k
+                        dr := lowSw ? 1 : -1
+    [kk, dr]
+
+f_pane(string tf, string pk, int x0, int close_t, int pane) =>
+    int xe = x0
+    array<Candle> cs = f_parse(pk)
+    int n = cs.size()
+    if n > 1
+        float sec = timeframe.in_seconds(tf)
+        int w = proj_size == 'Small' ? 2 : proj_size == 'Normal' ? 4 : 6
+        int step = w + 1
+        float top = na
+        float bot = na
+        bool tabove = ls_time.pos == 'Above'
+        for k = 0 to n - 1
+            int ci = n - 1 - k
+            Candle cd = cs.get(ci)
+            int xl = x0 + step * k
+            int xr = xl + w
+            int xw = xl + int(w / 2)
+            bool up = cd.c > cd.o
+            float bt = math.max(cd.o, cd.c)
+            float bb = math.min(cd.o, cd.c)
+            pj_bx.push(box.new(xl, bt, xr, bb, border_color = col_wick, bgcolor = up ? col_bull_body : col_bear_body))
+            pj_ln.push(line.new(xw, cd.h, xw, bt, color = col_wick, width = proj_wick_w))
+            pj_ln.push(line.new(xw, bb, xw, cd.l, color = col_wick, width = proj_wick_w))
+            f_lab_i(xw, tabove ? cd.h : cd.l, f_clab(cd.ot, sec), ls_time, tabove ? 1 : -1, 0, no_col)
+            if vt_show and vt_panes
+                pj_ln.push(line.new(cd.ot, cd.h, cd.ot, cd.l, xloc = xloc.bar_time, extend = extend.both, color = vt_col, style = f_ls(vt_style), width = vt_w))
+            top := na(top) ? cd.h : math.max(top, cd.h)
+            bot := na(bot) ? cd.l : math.min(bot, cd.l)
+        f_fvg(cs, n, x0, step, w, false)
+        
+    // previous candle EQ (index 0 = forming candle)
+        if eq_show
+            int e_from = 1
+            int e_to = n - 1
+            if eq_pane_mode == 'Sweep setup only'
+                [ek, ed] = f_pane_pair(cs)
+                bool e_ok = ek > 0 and f_vis(ed == 1)
+                e_from := e_ok ? math.max(1, ek - 1) : -1
+                e_to := e_ok ? ek : -1
+            if e_from > 0 and e_to >= e_from
+                for k = e_from to e_to
+                    Candle ce = cs.get(k)
+                    float mid = (ce.h + ce.l) / 2.0
+                    int xa = x0 + step * (n - 1 - k) + int(w / 2)
+                    int xb = x0 + step * (n - k) + w
+                    pj_ln.push(line.new(xa, mid, xb, mid, color = col_eq, style = f_ls(eq_ls), width = eq_w))
+        if open_show and open_panes
+            Candle c0 = cs.get(0)
+            pj_ln.push(line.new(c0.ot, c0.o, time, c0.o, xloc = xloc.bar_time, color = open_col, style = f_ls(open_style), width = open_w))
+            f_lab_t(pool, time, c0.o, f_tfname(tf) + ' O', ls_open, 1, ls_open.flip ? 2 : 1, no_col)
+        if smt_on and (pane_smt or pane_psp) and n >= 3
+            for k = 1 to n - 2
+                Candle ck = cs.get(k)
+                Candle cp = cs.get(k + 1)
+                bool bear_d = false
+                bool bull_d = false
+                bool psp_d = false
+                for i = 0 to 2
+                    PairState ps = pairs.get(i)
+                    if ps.on
+                        PBank bk = pbanks.get(pane * 3 + i)
+                        PCandle qk = f_pfind(bk, ck.ot)
+                        PCandle qp = f_pfind(bk, cp.ot)
+                        if not na(qk) and not na(qp) and qk.full and qp.full
+                            bool m_hi = ck.h > cp.h
+                            bool p_hi = ps.inv ? qk.l < qp.l : qk.h > qp.h
+                            bool m_lo = ck.l < cp.l
+                            bool p_lo = ps.inv ? qk.h > qp.h : qk.l < qp.l
+                            if m_hi != p_hi
+                                bear_d := true
+                            if m_lo != p_lo
+                                bull_d := true
+                            if ck.o != ck.c and qk.o != qk.c
+                                bool mb = ck.c > ck.o
+                                bool pb = qk.c > qk.o
+                                if ps.inv ? mb == pb : mb != pb
+                                    psp_d := true
+                bool a_bear = bear_d
+                bool a_bull = bull_d
+                for m = 0 to k - 1
+                    Candle cn = cs.get(m)
+                    if cn.h > ck.h
+                        a_bear := false
+                    if cn.l < ck.l
+                        a_bull := false
+                int xa = x0 + step * (n - 1 - (k + 1)) + int(w / 2)
+                int xb = x0 + step * (n - 1 - k) + int(w / 2)
+                if pane_smt and a_bear and (smt_unbias or f_vis(false))
+                    pj_ln.push(line.new(xa, cp.h, xb, ck.h, color = smt_col, style = f_ls(smt_ls), width = smt_w))
+                if pane_smt and a_bull and (smt_unbias or f_vis(true))
+                    pj_ln.push(line.new(xa, cp.l, xb, ck.l, color = smt_col, style = f_ls(smt_ls), width = smt_w))
+                if pane_psp and psp_d
+                    f_lab_i(xb, ck.h, 'PSP', ls_psp, 1, 0, no_col)
+        if pane_sweep and n >= 3
+            [kk, dr] = f_pane_pair(cs)
+            if kk > 0 and f_vis(dr == 1)
+                Candle c1 = cs.get(kk + 1)
+                Candle c2 = cs.get(kk)
+                int x1 = x0 + step * (n - 1 - (kk + 1)) + int(w / 2)
+                int x2 = x0 + step * (n - 1 - kk) + w
+                int x2w = x0 + step * (n - 1 - kk) + int(w / 2)
+                float lv = dr == 1 ? c1.l : c1.h
+                color sc = dr == 1 ? ls_seq.col : ls_seq.col2
+                pj_ln.push(line.new(x1, lv, x2, lv, color = col_sweep, style = f_ls(sweep_ls), width = sweep_w))
+                f_lab_i(x1, dr == 1 ? c1.l : c1.h, 'C1', ls_seq, dr == 1 ? -1 : 1, 0, sc)
+                f_lab_i(x2w, dr == 1 ? c2.l : c2.h, 'C2', ls_seq, dr == 1 ? -1 : 1, 0, sc)
+        int lx = x0 + int(step * (n - 1) / 2)
+        int rem = na(close_t) ? 0 : close_t - (barstate.isrealtime ? timenow : time_close)
+        f_ntag_i(lx, top, bot, f_tfname(tf), f_hms(rem))
+        xe := x0 + step * n + pane_gap
+    xe
+
+// ---- CYCLE SMT drawing: confirmed (solid) and optionally live (dashed) ----
+f_smt_vis(SmtEv e) =>
+    e.state == 2 or (e.state == 1 and smt_live)
+
+f_draw_smt() =>
+    if smt_on and smt_cyc
+        int cnt = 0
+        for ev in smt_events
+            if cnt < smt_cap and f_smt_vis(ev)
+                if smt_unbias or f_vis(ev.dir == 1)
+                    // same pivots on several cycles / pairs -> keep the highest cycle only
+                    bool dom = false
+                    for o in smt_events
+                        if o.id != ev.id and o.dir == ev.dir and o.tb == ev.tb and f_smt_vis(o)
+                            if o.rank > ev.rank or (o.rank == ev.rank and o.pair < ev.pair)
+                                dom := true
+                    if not dom
+                        color c = color.new(smt_col, math.max(0, 75 - ev.rank * 6))
+                        f_pl(pool, ev.ta, ev.ya, ev.tb, ev.yb, c, ev.state == 1 ? line.style_dashed : f_ls(smt_ls), smt_w)
+                        string pn = pairs.get(ev.pair - 1).name
+                        f_lab_t(pool, int(math.round((ev.ta + ev.tb) / 2.0)), (ev.ya + ev.yb) / 2.0, cy_nm.get(ev.rank) + '·' + pn + (ev.state == 1 ? ' (live)' : ''), ls_smtc, ev.dir == 1 ? -1 : 1, 0, ls_smtc.col == smt_col ? c : no_col)
+                        cnt += 1
+    true
+
+// Vertical lines at HTF opens + high / low of closed HTF candles (model HTF)
+f_htf_lines() =>
+    int n = math.min(candles.size(), proj_n)
+    if n > 0 and (vt_show or lh_show)
+        for i = 0 to n - 1
+            Candle c = candles.get(i)
+            if vt_show
+                pj_ln.push(line.new(c.ot, c.h, c.ot, c.l, xloc = xloc.bar_time, extend = extend.both, color = vt_col, style = f_ls(vt_style), width = vt_w))
+            if lh_show and i > 0
+                int e = candles.get(i - 1).ot
+                pj_ln.push(line.new(c.ot, c.h, e, c.h, xloc = xloc.bar_time, color = lh_col, style = f_ls(lh_style), width = lh_w))
+                pj_ln.push(line.new(c.ot, c.l, e, c.l, xloc = xloc.bar_time, color = lh_col, style = f_ls(lh_style), width = lh_w))
+    true
+
+// x of a projected candle by candles[] index (0 = forming): part 0 = left, 1 = wick, 2 = right
+f_px(int i, int part) =>
+    int n = pjinfo.get(3)
+    int w = pjinfo.get(2)
+    int k = n - 1 - i
+    pjinfo.get(0) + pjinfo.get(1) * k + (part == 0 ? 0 : part == 1 ? int(w / 2) : w)
+
+// the model drawn ON the projection candles: sweep line, C1/C2/C3, SMT, previous EQ
+f_proj_setup(Setup s, bool first) =>
+    int n = pjinfo.get(3)
+    if proj_show and proj_model and n > 0 and not s.invalid
+        bool bull = s.bull
+        int d0 = bull ? -1 : 1
+        int i1 = f_cidx(s.c1_oidx)
+        int i2 = f_cidx(s.c2_oidx)
+        if i1 >= 0 and i2 >= 0 and i1 < n and i2 < n
+            Candle k1 = candles.get(i1)
+            Candle k2 = candles.get(i2)
+            color cx = bull ? ls_seq.col : ls_seq.col2
+            if sweep_show
+                pj_ln.push(line.new(f_px(i1, 1), s.sweep_px, f_px(i2, 2), s.sweep_px, color = col_sweep, style = f_ls(sweep_ls), width = sweep_w))
+            if smt_on and smt_model
+                if s.smt1_ok
+                    pj_ln.push(line.new(f_px(i1, 1), s.smt1_y1, f_px(i2, 1), s.smt1_y2, color = smt_col, style = f_ls(smt_ls), width = smt_w))
+                if s.smt2_ok and i2 >= 1
+                    pj_ln.push(line.new(f_px(i2, 1), s.smt2_y1, f_px(i2 - 1, 1), s.smt2_y2, color = smt_col, style = f_ls(smt_ls), width = smt_w))
+            if eq_show and s.post_c2
+                if not na(s.c2_mid) and i2 >= 1
+                    pj_ln.push(line.new(f_px(i2, 1), s.c2_mid, f_px(i2 - 1, 2) + 2, s.c2_mid, color = col_eq, style = f_ls(eq_ls), width = eq_w))
+                if not na(s.c3_mid) and i2 >= 2
+                    pj_ln.push(line.new(f_px(i2 - 1, 1), s.c3_mid, f_px(i2 - 2, 2) + 2, s.c3_mid, color = s.c4_invalid ? col_inv : col_eq, style = f_ls(eq_ls), width = eq_w))
+            if proj_c123 and first and s.confirmed
+                f_lab_i(f_px(i1, 1), bull ? k1.l : k1.h, 'C1', ls_seq, d0, 0, cx)
+                f_lab_i(f_px(i2, 1), bull ? k2.l : k2.h, 'C2', ls_seq, d0, 0, cx)
+                if s.post_c2 and s.cisd_ok and i2 >= 1
+                    Candle k3 = candles.get(i2 - 1)
+                    f_lab_i(f_px(i2 - 1, 1), bull ? k3.l : k3.h, 'C3', ls_seq, d0, 0, cx)
+    true
+
+// ---- key levels: the line stops at the bar that took the level, and the label gets the taken mark ----
+f_key_lbl(string kind) =>
+    bool d = kl_source == 'Daily'
+    kind == 'H' ? (d ? 'PDH' : 'Prev-' + kl_source + '·H') : kind == 'L' ? (d ? 'PDL' : 'Prev-' + kl_source + '·L') : kind == 'EQ' ? (d ? 'PD-EQ' : 'Prev-' + kl_source + '·EQ') : (d ? 'D Open' : kl_source + ' Open')
+
+f_klab(int t, float y, string txt, bool taken) =>
+    if taken
+        // above the point where the level was taken, dimmed, with the mark
+        f_lab_t(pool, t, y, txt + ' ' + kl_tick, ls_key, 1, 0, color.new(ls_key.col, kl_taken_dim))
+    else
+        f_lab_t(pool, t, y, txt, ls_key, 1, ls_key.flip ? 2 : 1, no_col)
+    true
+
+f_key_draw() =>
+    if kl_on and not na(kl_ph) and not na(kl_pl)
+        int tx = time + kl_off * bar_ms
+        int t_hi = not na(ks_ph) and not na(ks_pht) and math.abs(ks_ph - kl_ph) < syminfo.mintick * 0.5 ? ks_pht : kl_pt
+        int t_lo = not na(ks_pl) and not na(ks_plt) and math.abs(ks_pl - kl_pl) < syminfo.mintick * 0.5 ? ks_plt : kl_pt
+        bool hi_tk = not na(ks_hh) or (not na(kl_curh) and kl_curh >= kl_ph)
+        bool lo_tk = not na(ks_hl) or (not na(kl_curl) and kl_curl <= kl_pl)
+        int e_hi = hi_tk and not na(ks_hh) ? ks_hh : tx
+        int e_lo = lo_tk and not na(ks_hl) ? ks_hl : tx
+        if kl_hi
+            f_pl(pool, t_hi, kl_ph, e_hi, kl_ph, hi_tk ? color.new(kl_hi_col, kl_taken_dim) : kl_hi_col, f_ls(kl_hi_style), kl_w)
+            f_klab(e_hi, kl_ph, f_key_lbl('H'), hi_tk)
+        if kl_lo
+            f_pl(pool, t_lo, kl_pl, e_lo, kl_pl, lo_tk ? color.new(kl_lo_col, kl_taken_dim) : kl_lo_col, f_ls(kl_lo_style), kl_w)
+            f_klab(e_lo, kl_pl, f_key_lbl('L'), lo_tk)
+        if kl_eq
+            float eqp = (kl_ph + kl_pl) / 2.0
+            f_pl(pool, kl_pt, eqp, tx, eqp, kl_eq_col, f_ls(kl_eq_style), kl_w)
+            f_klab(tx, eqp, f_key_lbl('EQ'), false)
+        if kl_op and not na(kl_open)
+            f_pl(pool, kl_ct, kl_open, tx, kl_open, kl_op_col, f_ls(kl_op_style), kl_w)
+            f_klab(tx, kl_open, f_key_lbl('O'), false)
+    true
+
+f_adr_draw() =>
+    DolAsset a = dol.get(0)
+    if a.on and not na(a.up) and not na(a.dt)
+        int tx = time + adr_off * bar_ms
+        string pre = 'ADR ' + str.tostring(adr_len)
+        if adr_up_show
+            color cu = a.up_hit ? dol_caut_col : adr_up_col
+            f_pl(pool, a.dt, a.up, tx, a.up, cu, f_ls(adr_up_style), adr_w)
+            f_lab_t(pool, tx, a.up, pre + ' ▲ ' + str.tostring(a.up, format.mintick), ls_adr, 1, ls_adr.flip ? 2 : 1, cu)
+        if adr_lo_show
+            color cd = a.dn_hit ? dol_caut_col : adr_lo_col
+            f_pl(pool, a.dt, a.dn, tx, a.dn, cd, f_ls(adr_lo_style), adr_w)
+            f_lab_t(pool, tx, a.dn, pre + ' ▼ ' + str.tostring(a.dn, format.mintick), ls_adr, -1, ls_adr.flip ? 2 : 1, cd)
+    true
+
+// ============================================================================
+// MAIN
+// ============================================================================
+bool in_win = last_bar_index - bar_index <= win_bars
+if valid_htf and in_win and barstate.isconfirmed
+    f_step(new_htf)
+
+// Drawing is called from the global scope (not from one wrapper function)
+// to stay under Pine's limit of 254 external elements per function.
+if barstate.islast
+    // reset pools and label registries
+    pool.il := 0
+    pool.ib := 0
+    pool.ix := 0
+    f_reg_clear(rg_t)
+    f_reg_clear(rg_i)
+
+    // HTF projection
+    int draw_x = f_proj()
+    f_htf_lines()
+
+    // live setups
+    bool firstp = true
+    for side = 0 to 1
+        Setup sl = live.get(side)
+        if not na(sl) and show_live and f_vis(sl.bull) and (sl.confirmed or sl.post_c2)
+            f_draw_setup(sl, true)
+            f_proj_setup(sl, firstp)
+            firstp := false
+
+    // finished setups
+    int shown = 0
+    for sh in setups
+        if shown < hist_n and f_vis(sh.bull)
+            f_draw_setup(sh, false)
+            f_proj_setup(sh, firstp)
+            firstp := false
+            shown += 1
+
+    f_draw_smt()
+    f_key_draw()
+    f_adr_draw()
+
+    // HTF panes
+    if pk1_draw
+        draw_x := f_pane(p1_tf, pk1, draw_x, p1_close, 0)
+    if pk2_draw
+        draw_x := f_pane(p2_tf, pk2, draw_x, p2_close, 1)
+    if pk3_draw
+        draw_x := f_pane(p3_tf, pk3, draw_x, p3_close, 2)
+
+    f_draw_headers()
+    f_end(pool)
+    f_status()
+// ============================================================================
+// DOL TABLE  (rebuilt on the last bar; cautions rows are merged across the table)
+// ============================================================================
+f_dcell(table t, int c, int r, string txt, color tc, color bg, string al, bool bold) =>
+    table.cell(t, c, r, txt, text_color = tc, text_size = dol_size, bgcolor = bg, text_halign = al, text_formatting = bold ? text.format_bold : text.format_none)
+    true
+
+f_dnum(float v) =>
+    na(v) ? '–' : str.tostring(v, '#.#####')
+
+var table dol_tbl = na
+if barstate.islast
+    if not na(dol_tbl)
+        table.delete(dol_tbl)
+        dol_tbl := na
+    if dol_show and not dol_tf_ok
+        dol_tbl := table.new(dol_eff_pos, 1, 1, bgcolor = tbl_bg, frame_color = tbl_bd, frame_width = 1)
+        f_dcell(dol_tbl, 0, 0, 'DOL needs a standard chart of 1D or lower.', tbl_tx, tbl_bg, text.align_center, false)
+    else if dol_show
+        int n_assets = 0
+        string hi_names = ''
+        string lo_names = ''
+        for i = 0 to 3
+            DolAsset a0 = dol.get(i)
+            if a0.on
+                n_assets += 1
+                if not na(a0.pdh) and not na(a0.dh) and a0.dh >= a0.pdh
+                    hi_names += (hi_names == '' ? '' : ', ') + a0.name
+                if not na(a0.pdl) and not na(a0.dl) and a0.dl <= a0.pdl
+                    lo_names += (lo_names == '' ? '' : ', ') + a0.name
+        bool hi_note = dol_caut and bias_dir >= 0 and hi_names != ''
+        bool lo_note = dol_caut and bias_dir <= 0 and lo_names != ''
+        bool adr_note = dol_caut and adr_caut and c_adr_hit
+        int rows = 1 + n_assets + (hi_note ? 1 : 0) + (lo_note ? 1 : 0) + (adr_note ? 1 : 0)
+        int last_col = dol_adrcol ? 4 : 2
+        dol_tbl := table.new(dol_eff_pos, last_col + 1, rows, bgcolor = tbl_bg, frame_color = tbl_bd, frame_width = 1, border_color = tbl_bd, border_width = 1)
+        f_dcell(dol_tbl, 0, 0, 'Asset', tbl_tx, tbl_hd, text.align_center, true)
+        f_dcell(dol_tbl, 1, 0, 'PDH', tbl_tx, tbl_hd, text.align_center, true)
+        f_dcell(dol_tbl, 2, 0, 'PDL', tbl_tx, tbl_hd, text.align_center, true)
+        if dol_adrcol
+            f_dcell(dol_tbl, 3, 0, 'ADR ' + str.tostring(adr_len), tbl_tx, tbl_hd, text.align_center, true)
+            f_dcell(dol_tbl, 4, 0, 'Used', tbl_tx, tbl_hd, text.align_center, true)
+        int r = 1
+        for i = 0 to 3
+            DolAsset a1 = dol.get(i)
+            if a1.on
+                color rb = i == 0 ? tbl_hd : tbl_bg
+                bool hi_ok = not na(a1.pdh) and not na(a1.dh)
+                bool lo_ok = not na(a1.pdl) and not na(a1.dl)
+                bool hi_t = hi_ok and a1.dh >= a1.pdh
+                bool lo_t = lo_ok and a1.dl <= a1.pdl
+                string hm = (not hi_ok ? '–' : hi_t ? '✓' : '✕') + (dol_prices and not na(a1.pdh) ? ' ' + f_dnum(a1.pdh) : '')
+                string lm = (not lo_ok ? '–' : lo_t ? '✓' : '✕') + (dol_prices and not na(a1.pdl) ? ' ' + f_dnum(a1.pdl) : '')
+                f_dcell(dol_tbl, 0, r, a1.name, tbl_tx, rb, text.align_center, i == 0)
+                f_dcell(dol_tbl, 1, r, hm, not hi_ok ? tbl_tx : hi_t ? dol_taken_col : dol_intact_col, rb, text.align_center, false)
+                f_dcell(dol_tbl, 2, r, lm, not lo_ok ? tbl_tx : lo_t ? dol_taken_col : dol_intact_col, rb, text.align_center, false)
+                if dol_adrcol
+                    float used = not na(a1.dh) and not na(a1.dl) and not na(a1.adr) and a1.adr > 0 ? (a1.dh - a1.dl) / a1.adr * 100 : na
+                    f_dcell(dol_tbl, 3, r, f_dnum(a1.adr), tbl_tx, rb, text.align_center, false)
+                    f_dcell(dol_tbl, 4, r, na(used) ? '–' : str.tostring(math.round(used)) + '%', na(used) ? tbl_tx : used >= 100 ? dol_taken_col : used >= 80 ? dol_caut_col : tbl_tx, rb, text.align_center, false)
+                r += 1
+        if hi_note
+            table.merge_cells(dol_tbl, 0, r, last_col, r)
+            f_dcell(dol_tbl, 0, r, 'CAUTION: PDH taken on ' + hi_names + '.', dol_caut_col, tbl_bg, text.align_left, false)
+            r += 1
+        if lo_note
+            table.merge_cells(dol_tbl, 0, r, last_col, r)
+            f_dcell(dol_tbl, 0, r, 'CAUTION: PDL taken on ' + lo_names + '.', dol_caut_col, tbl_bg, text.align_left, false)
+            r += 1
+        if adr_note
+            table.merge_cells(dol_tbl, 0, r, last_col, r)
+            f_dcell(dol_tbl, 0, r, 'CAUTION: ADR reached - volatility may decline.', dol_caut_col, tbl_bg, text.align_left, false)
