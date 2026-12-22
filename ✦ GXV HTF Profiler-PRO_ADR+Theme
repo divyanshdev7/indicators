@@ -2,7 +2,7 @@
 // © Gregorius_XV & cdikici71 
 
 //@version=6
-indicator("✦ GXV HTF Profiler-PRO", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=500, max_bars_back=5000)
+indicator("✦ GXV HTF Profiler-PRO(N)", overlay=true, max_lines_count=500, max_labels_count=500, max_boxes_count=500, max_bars_back=5000)
 import Gregorius_XV/GXVAssetCorrelationUtils/1 as AC   
 import Gregorius_XV/GXVUtils/12 as QTU
 import Gregorius_XV/QTSmtFillEngine/13 as SMTF
@@ -45,15 +45,20 @@ gHTFSMT = "HTF SMTs"
 g_smt_assets = "SMT Asset Pair Resolver Settings"
 g8 = "7. SMT-FILL ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 gKeyLevels = "8. Key Levels ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-gstable = "9. Status Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-gPerformance = "10. Performance  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+gDOL = "9. Draw on Liquidity ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+gDOLAssets = "Draw on Liquidity • Asset Groups"
+gDOLCaution = "Draw on Liquidity • Cautions"
+gADR = "Draw on Liquidity • Average Daily Range"
+gstable = "10. Status Table ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+gPerformance = "11. Performance  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 
 //==============================================================================
 // Inputs
 //==============================================================================
+theme_mode = input.string('Auto (Match Chart)', 'Theme', options = ['Auto (Match Chart)', 'Light', 'Dark'], group = gGlobal, tooltip = 'Auto follows your TradingView chart background, so switching TradingView between light and dark recolors everything automatically. Light / Dark force a palette. Colour pickers in settings are the LIGHT palette; the dark palette is defined in the THEME ENGINE block.')
 
-global_text_color = input.color(#2e2e2e, 'Global Text Color', inline='gtxt', group = gGlobal)
+global_text_color_lt = input.color(#2e2e2e, 'Global Text Color', inline='gtxt', group = gGlobal)
 global_mono_font = input.bool(false, 'Monospaced Font?', group = gGlobal)
 global_font_family = global_mono_font ? font.family_monospace : font.family_default
 bias_mode = input.string('Auto + Unbiased SMTs', 'Bias Engine', options = ['Off', 'Auto', 'Auto + Unbiased SMTs', 'Bullish', 'Bearish'], group = gGlobal)
@@ -64,7 +69,7 @@ bias_bull_mode = bias_mode == 'Bullish'
 bias_bear_mode = bias_mode == 'Bearish'
 htf_sweeps_display = input.string('HTF Pane + Main', 'Sweep Display', options = ['HTF Pane Only', 'Main Chart Only', 'HTF Pane + Main'], group = gGlobal)
 
-htf_sweep_color = input.color(#636363, 'Sweeps', inline='sweep', group=gGlobal)
+htf_sweep_color_lt = input.color(#636363, 'Sweeps', inline='sweep', group=gGlobal)
 htf_sweep_line_style = input.string('___', '', options=['___', '----', '....'], inline='sweep', group=gGlobal)
 htf_sweep_display_cap = input.int(1, '', minval=1, maxval=25, inline='sweep', group=gGlobal, tooltip='Maximum displayed sweeps per HTF pane and direction. The latest valid confirmed formation reserves one slot; pending sweeps use only remaining slots. Detection history is independent of this display cap.')
 htf_c3_closure = input.bool(false, 'C3 Closure Sweeps', inline='c3closure', group=gGlobal, tooltip='A failed C2 recovers only when C3 closes above C1 high (bullish) or below C1 low (bearish). Equal closes and wick-only breaches do not qualify. No pending C3 recovery is displayed.')
@@ -75,9 +80,6 @@ htf_c3_bear_color = input.color(#f7525f, '', inline='c3closure', group=gGlobal, 
 
 htf_auto = input.bool(true, 'Auto HTF', inline = 'autohtf', group = gHTF)
 htf_auto_count = input.bool(true, 'Auto Count', inline = 'autohtf', group = gHTF)
-htf_auto_sequence = input.bool(false, 'Auto Sequence', inline = 'autohtf', group = gHTF, active = htf_auto, tooltip = 'Requires Auto HTF.')
-htf_sequence_mode = input.string('GXT Sequence', 'Sequence Mode', options = ['Classic Sequence', 'GXT Sequence'], group = gHTF, active = htf_auto and not htf_auto_sequence)
-auto_sequence_effective = htf_auto and htf_auto_sequence
 htf_sweeps_tf_1_show = input.bool(true, 'HTF1', inline = 'TF1', group = gHTF)
 htf_sweeps_tf_1_custom_tf = input.string('1h', '    ', options = ['3m', '5m', '15m', '30m', '90m', '1h', '2h', '3h', '4h', '6h', '12h', 'D', '3D', 'W', 'M', '3M', '6M', '12M'], inline = 'TF1', group = gHTF, active = not htf_auto)
 htf_sweeps_tf_1_number = input.int(9, '', minval = 1, maxval = 60, inline = 'TF1', group = gHTF, active = not htf_auto_count)
@@ -107,8 +109,15 @@ const string PSP_DISPLAY_BARCOLOR = 'Barcolor'
 htf_psp_display = input.string(PSP_DISPLAY_LABEL, 'PSP Display', options=[PSP_DISPLAY_LABEL, PSP_DISPLAY_BARCOLOR], group=gHTFSmtPspFvg, active=htf_psp_show)
 gC123 = 'HTF Features • C1-C2-C3 Labels'
 htf_c123_show = input.bool(true, 'C1-C3 HTF Labels', group=gC123)
-htf_c123_color = input.color(#2e2e2e, 'Label Color', group=gC123)
+htf_c123_color_lt = input.color(#2e2e2e, 'Label Color', group=gC123)
 htf_c123_size = input.string(size.tiny, 'Label Size', options=[size.tiny,size.small,size.normal,size.large,size.huge], group=gC123)
+gHtfTime = 'HTF Features • Candle Interval Time'
+htf_time_show = input.bool(false, 'Candle Interval Labels', inline='htime', group=gHtfTime)
+htf_time_color_lt = input.color(#4a4a4a, '', inline='htime', group=gHtfTime, active=htf_time_show)
+htf_time_size = input.string(size.tiny, 'Label Size', options=[size.tiny,size.small,size.normal,size.large,size.huge], group=gHtfTime, active=htf_time_show)
+htf_time_position = input.string('Bottom', 'Label Position', options=['Top','Bottom'], group=gHtfTime, active=htf_time_show)
+htf_time_tz_input = input.string('America/New_York', 'Timezone', options=['America/New_York','America/Chicago','Europe/London','UTC','Asia/Kolkata','Exchange'], group=gHtfTime, active=htf_time_show)
+htf_time_gap = input.float(1.1, 'Label Distance', minval=0.0, maxval=10.0, step=0.1, group=gHtfTime, active=htf_time_show)
 // HTF Candles Filter: formation selection is shared with the displayed sweep cap.
 gHtfFilter = 'HTF Features • HTF Candles Filter'
 htf_filter_show = input.bool(false, 'HTF Candles Filter', inline='filter', group=gHtfFilter)
@@ -127,12 +136,12 @@ htf_filter_ratio = htf_filter_mode == '0.25' ? 0.25 : 0.5
 var bias_auto_dir = 0
 var profiler_bias_state = array.new<int>(1, 0)
 bias_engine_dir = bias_bull_mode ? 1 : bias_bear_mode ? -1 : bias_auto_mode ? bias_auto_dir : 0
-bull_color = input.color(#f7f7f7, 'Body  ', inline = 'body', group = gHTFSetings)
-bear_color = input.color(#616161, '', inline = 'body', group = gHTFSetings)
-bull_border_color = input.color(#9c9c9c, 'Border ', inline = 'border', group = gHTFSetings)
-bear_border_color = input.color(#4a4a4a, '', inline = 'border', group = gHTFSetings)
-bull_wick_color = input.color(#9c9c9c, 'Wick  ', inline = 'wick', group = gHTFSetings)
-bear_wick_color = input.color(#9c9c9c, '', inline = 'wick', group = gHTFSetings)
+bull_color_lt = input.color(#f7f7f7, 'Body  ', inline = 'body', group = gHTFSetings)
+bear_color_lt = input.color(#616161, '', inline = 'body', group = gHTFSetings)
+bull_border_color_lt = input.color(#9c9c9c, 'Border ', inline = 'border', group = gHTFSetings)
+bear_border_color_lt = input.color(#4a4a4a, '', inline = 'border', group = gHTFSetings)
+bull_wick_color_lt = input.color(#9c9c9c, 'Wick  ', inline = 'wick', group = gHTFSetings)
+bear_wick_color_lt = input.color(#9c9c9c, '', inline = 'wick', group = gHTFSetings)
 
 htf_sweeps_offset = input.int(25, 'Distance from Candles      ', group = gHTFSetings, minval = 1)
 htf_sweeps_distance_between = input.int(10, 'Distance Between HTFs      ', group = gHTFSetings, minval = 2)
@@ -169,7 +178,7 @@ const string TIP_NEARBY_ONLY = "Shows only SMTs whose endpoint is within the lat
 const string TIP_AESTHETIC_BYPASS = "In Bypass cleanup modes, keeps conflicting SMTs visible with lower contrast instead of fully removing them."
 const string TIP_BYPASS_LABELS = "Shows labels on faded bypassed SMTs. Turn off for cleaner charts."
 
-smt_txt_all = input.color(#4a4a4a, "SMT Text", inline="smt_txt", group=g_smt)
+smt_txt_all_lt = input.color(#4a4a4a, "SMT Text", inline="smt_txt", group=g_smt)
 smt_label_size = input.string(size.tiny, "SMT Labels Size", options=[size.tiny, size.small, size.normal, size.large, size.huge], group=g_smt)
 smt_labels_show = input.bool(true, "SMT Labels?", group=g_smt)
 smt_dynamic_labels = input.bool(true, "Dynamic SMT Labels?", group=g_smt, tooltip=TIP_DYNAMIC_SMT_LABELS)
@@ -179,34 +188,34 @@ smt_nearby_bars = input.int(400, " ", minval=1, maxval=5000, group=g_smt_gates, 
 smt_history_limit = input.int(20, "Display Cap", minval=1, maxval=100, group=g_smt_gates)
 smt_monthly_min_tf = input.string("1 Hour", "Monthly SMTs TF ≥.", options=["None", "1 Hour", "4 Hour", "1 Day"], group=g_smt_gates)
 
-smt_auto = input.bool(false, "Auto SMT?", group = g_smt_ranks, active = htf_auto, tooltip = "Requires Auto HTF. Intraday families follow the active Classic or GXT ladder; both ladders stay warm during Auto Sequence.")
+smt_auto = input.bool(false, "Auto SMT?", group = g_smt_ranks, active = htf_auto, tooltip = "Requires Auto HTF. Intraday SMT families follow the active Classic ladder.")
 smt_auto_effective = htf_auto and smt_auto
 smt_15m_show = input.bool(false, "15m", inline="smt_r1", group=g_smt_ranks, active=not smt_auto_effective)
-smt_15m_clr = input.color(#dbdbdb, "", inline="smt_r1", group=g_smt_ranks, active=not smt_auto_effective)
+smt_15m_clr_lt = input.color(#dbdbdb, "", inline="smt_r1", group=g_smt_ranks, active=not smt_auto_effective)
 smt_30m_show = input.bool(true, "30m", inline="smt_r1", group=g_smt_ranks, active=not smt_auto_effective)
-smt_30m_clr = input.color(#dbdbdb, "", inline="smt_r1", group=g_smt_ranks, active=not smt_auto_effective)
+smt_30m_clr_lt = input.color(#dbdbdb, "", inline="smt_r1", group=g_smt_ranks, active=not smt_auto_effective)
 smt_1h_show = input.bool(true, "1H ", inline="smt_r1", group=g_smt_ranks, active=not smt_auto_effective)
-smt_1h_clr = input.color(#dbdbdb, "", inline="smt_r1", group=g_smt_ranks, active=not smt_auto_effective)
+smt_1h_clr_lt = input.color(#dbdbdb, "", inline="smt_r1", group=g_smt_ranks, active=not smt_auto_effective)
 smt_90m_show = input.bool(true, "90m", inline="smt_r2", group=g_smt_ranks, active=not smt_auto_effective)
-smt_90m_clr = input.color(#dbdbdb, "", inline="smt_r2", group=g_smt_ranks, active=not smt_auto_effective)
+smt_90m_clr_lt = input.color(#dbdbdb, "", inline="smt_r2", group=g_smt_ranks, active=not smt_auto_effective)
 smt_4h_show = input.bool(true, "4H ", inline="smt_r2", group=g_smt_ranks, active=not smt_auto_effective)
-smt_4h_clr = input.color(#dbdbdb, "", inline="smt_r2", group=g_smt_ranks, active=not smt_auto_effective)
+smt_4h_clr_lt = input.color(#dbdbdb, "", inline="smt_r2", group=g_smt_ranks, active=not smt_auto_effective)
 smt_6h_show = input.bool(true, "6H ", inline="smt_r2", group=g_smt_ranks, active=not smt_auto_effective)
-smt_6h_clr = input.color(#dbdbdb, "", inline="smt_r2", group=g_smt_ranks, active=not smt_auto_effective)
+smt_6h_clr_lt = input.color(#dbdbdb, "", inline="smt_r2", group=g_smt_ranks, active=not smt_auto_effective)
 smt_7h_show = input.bool(true, "7H ", inline="smt_r3", group=g_smt_ranks, active=not smt_auto_effective)
-smt_7h_clr = input.color(#dbdbdb, "", inline="smt_r3", group=g_smt_ranks, active=not smt_auto_effective)
+smt_7h_clr_lt = input.color(#dbdbdb, "", inline="smt_r3", group=g_smt_ranks, active=not smt_auto_effective)
 smt_12h_show = input.bool(true, "12H", inline="smt_r3", group=g_smt_ranks, active=not smt_auto_effective)
-smt_12h_clr = input.color(#dbdbdb, "", inline="smt_r3", group=g_smt_ranks, active=not smt_auto_effective)
+smt_12h_clr_lt = input.color(#dbdbdb, "", inline="smt_r3", group=g_smt_ranks, active=not smt_auto_effective)
 smt_1d_show = input.bool(true, "1D ", inline="smt_r3", group=g_smt_ranks)
-smt_1d_clr = input.color(#b8b8b8, "", inline="smt_r3", group=g_smt_ranks)
+smt_1d_clr_lt = input.color(#b8b8b8, "", inline="smt_r3", group=g_smt_ranks)
 smt_1w_show = input.bool(true, "1W ", inline="smt_r4", group=gHTFSMT)
-smt_1w_clr = input.color(#b8b8b8, "", inline="smt_r4", group=gHTFSMT)
+smt_1w_clr_lt = input.color(#b8b8b8, "", inline="smt_r4", group=gHTFSMT)
 smt_1m_show = input.bool(false, "1M ", inline="smt_r4", group=gHTFSMT)
-smt_1m_clr = input.color(#9c9c9c, "", inline="smt_r4", group=gHTFSMT)
+smt_1m_clr_lt = input.color(#9c9c9c, "", inline="smt_r4", group=gHTFSMT)
 smt_3m_show = input.bool(false, "3M ", inline="smt_r5", group=gHTFSMT)
-smt_3m_clr = input.color(#636363, "", inline="smt_r5", group=gHTFSMT)
+smt_3m_clr_lt = input.color(#636363, "", inline="smt_r5", group=gHTFSMT)
 smt_12m_show = input.bool(false, "12M", inline="smt_r5", group=gHTFSMT)
-smt_12m_clr = input.color(#2e2e2e, "", inline="smt_r5", group=gHTFSMT)
+smt_12m_clr_lt = input.color(#2e2e2e, "", inline="smt_r5", group=gHTFSMT)
 
 smt_line_style_input = input.string("___", "SMT Line Style", options=["___", "----", "...."], group=g_smt_styling)
 smt_line_style = smt_line_style_input == "----" ? line.style_dashed : smt_line_style_input == "...." ? line.style_dotted : line.style_solid
@@ -217,7 +226,7 @@ smt_cleanup_pivot_a = smt_cleanup_mode != "Bypass Pivot A" and smt_cleanup_mode 
 smt_cleanup_pivot_b = smt_cleanup_mode != "Bypass Pivot B" and smt_cleanup_mode != "None"
 smt_cleanup_inside = smt_cleanup_mode != "Bypass Inside Range" and smt_cleanup_mode != "None"
 smt_render_current_day_only = input.bool(false, "Render Only Current Day Range    ", group=g_smt_gates)
-smt_correlation_mode = input.string("Classic", "Correlation Mode", options=["GXT", "Classic", "Manual"], group=g_smt_assets)
+smt_correlation_mode = input.string("Classic", "Correlation Mode", options=["Classic", "Manual"], group=g_smt_assets)
 smt_correlation_type = input.string("Triad", "Correlation Type", options=["Dyad", "Triad", "Tetrad"], group=g_smt_assets, active=smt_correlation_mode != "Manual")
 manualCorrelation = smt_correlation_mode == "Manual"
 manualPair1On = input.bool(true, 'Pair 1', inline='PAIR1', group=g_smt_assets, active=manualCorrelation)
@@ -271,6 +280,100 @@ key_levels_eq_color = input.color(#808080, '', inline='key_eq', group=gKeyLevels
 key_levels_eq_style = input.string('Solid', '', options=['Solid','Dashed','Dotted'], inline='key_eq', group=gKeyLevels)
 const int Key_levels_line_wdith = 1
 
+// Draw on Liquidity (DOL) + Average Daily Range (ADR)
+
+const string TIP_DOL_GROUP = "Auto matches GC/SI and MGC/SIL with the corresponding gold or silver EUR/GBP pairs, HO/CL/RB with oil peers, and indices with their existing groups. Other metals use the Metals slots; other symbols use Custom. Choose a group manually to override Auto. DOL only: SMT correlations are unchanged."
+const string TIP_DOL_FEED = "Used only by automatic gold/silver DOL matching. Disabled or blank feeds are omitted; they never substitute the chart. GC/SI are the standard futures shown in the reference; MGC/SIL are micro futures."
+const string TIP_DOL_TAKEN = "A level counts as taken once the forming trading day trades through it: today's high at or above PDH, today's low at or below PDL."
+const string TIP_DOL_PRICES = "Appends the level price next to the status mark. The price is always available as a cell tooltip."
+const string TIP_DOL_USED = "Today's realised range as a percentage of the ADR. Turns amber past 80% and red once the full ADR is covered."
+const string TIP_DOL_CAUTION = "Cautions follow the Bias Engine. Bullish bias reports PDH takes, bearish bias reports PDL takes, and a disabled or neutral bias reports both."
+const string TIP_ADR_LEN = "Average daily high-low range over this many completed trading days. The forming day is always excluded."
+const string TIP_ADR_MODE = "Range anchors projections to the forming day's extremes (low + ADR, high - ADR). Open anchors them to the daily open (open +/- half ADR). Cautions latch until the next exchange trading day."
+
+dol_show = input.bool(true, 'DOL Table                ', inline = 'dolmain', group = gDOL)
+dol_position = input.string('Top Right', '', options = ['Top Right', 'Top Center', 'Top Left', 'Middle Right', 'Middle Left', 'Bottom Right', 'Bottom Center', 'Bottom Left'], inline = 'dolmain', group = gDOL, active = dol_show)
+dol_text_size = input.string(size.small, 'Text Size', options = [size.tiny, size.small, size.normal, size.large], group = gDOL, active = dol_show)
+dol_bg_color_lt = input.color(#ffffff, 'Table Colors', inline = 'dolclr', group = gDOL, active = dol_show)
+dol_header_color_lt = input.color(#f0f0f0, '', inline = 'dolclr', group = gDOL, active = dol_show)
+dol_border_color_lt = input.color(#c4c4c4, '', inline = 'dolclr', group = gDOL, active = dol_show)
+dol_taken_color = input.color(#dc3d3d, 'Taken / Intact', inline = 'doltkn', group = gDOL, active = dol_show, tooltip = TIP_DOL_TAKEN)
+dol_intact_color = input.color(#18b311, '', inline = 'doltkn', group = gDOL, active = dol_show)
+dol_title_show = input.bool(false, 'Table Title', inline = 'doltitle', group = gDOL, active = dol_show)
+dol_highlight_chart = input.bool(true, 'Highlight Chart Symbol', inline = 'doltitle', group = gDOL, active = dol_show)
+dol_show_prices = input.bool(false, 'Show Level Prices', group = gDOL, active = dol_show, tooltip = TIP_DOL_PRICES)
+dol_show_adr_col = input.bool(true, 'ADR Column', inline = 'doladr', group = gDOL, active = dol_show)
+dol_show_used_col = input.bool(true, '% Used Column', inline = 'doladr', group = gDOL, active = dol_show and dol_show_adr_col, tooltip = TIP_DOL_USED)
+
+dol_group_mode = input.string('Auto', 'Asset Group', options = ['Auto', 'Metals', 'Oil', 'Mini Indices', 'Micro Indices', 'Custom'], group = gDOLAssets, tooltip = TIP_DOL_GROUP)
+dol_auto_chart_show = input.bool(true, 'Include Chart in Auto Metals / Oil', group = gDOLAssets, active = dol_group_mode == 'Auto', tooltip = 'Shows the chart once alongside its mapped peers. Turn off to show only the other assets. Existing index and manual groups are unaffected.')
+dol_metals_1_on = input.bool(true, 'Metals 1      ', inline = 'dolmet1', group = gDOLAssets)
+dol_metals_1 = input.symbol('COMEX_MINI:MGC1!', '', inline = 'dolmet1', group = gDOLAssets, active = dol_metals_1_on)
+dol_metals_2_on = input.bool(true, 'Metals 2      ', inline = 'dolmet2', group = gDOLAssets)
+dol_metals_2 = input.symbol('COMEX_MINI:SIL1!', '', inline = 'dolmet2', group = gDOLAssets, active = dol_metals_2_on)
+dol_metals_3_on = input.bool(true, 'Metals 3      ', inline = 'dolmet3', group = gDOLAssets)
+dol_metals_3 = input.symbol('OANDA:XAUEUR', '', inline = 'dolmet3', group = gDOLAssets, active = dol_metals_3_on)
+dol_oil_1_on = input.bool(true, 'Oil HO         ', inline = 'doloil1', group = gDOLAssets)
+dol_oil_1 = input.symbol('NYMEX:HO1!', '', inline = 'doloil1', group = gDOLAssets, active = dol_oil_1_on, tooltip = 'Auto uses only HO, CL and RB contracts from these slots, excluding the chart root. Select Oil manually to display the configured slots without that filter.')
+dol_oil_2_on = input.bool(true, 'Oil CL          ', inline = 'doloil2', group = gDOLAssets)
+dol_oil_2 = input.symbol('NYMEX:CL1!', '', inline = 'doloil2', group = gDOLAssets, active = dol_oil_2_on)
+dol_oil_3_on = input.bool(true, 'Oil RB         ', inline = 'doloil3', group = gDOLAssets)
+dol_oil_3 = input.symbol('NYMEX:RB1!', '', inline = 'doloil3', group = gDOLAssets, active = dol_oil_3_on)
+dol_mini_1_on = input.bool(true, 'Mini 1          ', inline = 'dolmini1', group = gDOLAssets)
+dol_mini_1 = input.symbol('CBOT_MINI:YM1!', '', inline = 'dolmini1', group = gDOLAssets, active = dol_mini_1_on)
+dol_mini_2_on = input.bool(true, 'Mini 2          ', inline = 'dolmini2', group = gDOLAssets)
+dol_mini_2 = input.symbol('CME_MINI:ES1!', '', inline = 'dolmini2', group = gDOLAssets, active = dol_mini_2_on)
+dol_mini_3_on = input.bool(true, 'Mini 3          ', inline = 'dolmini3', group = gDOLAssets)
+dol_mini_3 = input.symbol('CME_MINI:NQ1!', '', inline = 'dolmini3', group = gDOLAssets, active = dol_mini_3_on)
+dol_micro_1_on = input.bool(true, 'Micro 1        ', inline = 'dolmic1', group = gDOLAssets)
+dol_micro_1 = input.symbol('CBOT_MINI:MYM1!', '', inline = 'dolmic1', group = gDOLAssets, active = dol_micro_1_on)
+dol_micro_2_on = input.bool(true, 'Micro 2        ', inline = 'dolmic2', group = gDOLAssets)
+dol_micro_2 = input.symbol('CME_MINI:MES1!', '', inline = 'dolmic2', group = gDOLAssets, active = dol_micro_2_on)
+dol_micro_3_on = input.bool(true, 'Micro 3        ', inline = 'dolmic3', group = gDOLAssets)
+dol_micro_3 = input.symbol('CME_MINI:MNQ1!', '', inline = 'dolmic3', group = gDOLAssets, active = dol_micro_3_on)
+dol_custom_1_on = input.bool(false, 'Custom 1     ', inline = 'dolcus1', group = gDOLAssets)
+dol_custom_1 = input.symbol('', '', inline = 'dolcus1', group = gDOLAssets, active = dol_custom_1_on, tooltip = 'Blank symbols are omitted. Select a symbol explicitly to display it. When all three Custom slots are switched off, the table deliberately falls back to the chart.')
+dol_custom_2_on = input.bool(false, 'Custom 2     ', inline = 'dolcus2', group = gDOLAssets)
+dol_custom_2 = input.symbol('', '', inline = 'dolcus2', group = gDOLAssets, active = dol_custom_2_on)
+dol_custom_3_on = input.bool(false, 'Custom 3     ', inline = 'dolcus3', group = gDOLAssets)
+dol_custom_3 = input.symbol('', '', inline = 'dolcus3', group = gDOLAssets, active = dol_custom_3_on)
+
+gDOLMetalFeeds = 'Draw on Liquidity • Auto Gold / Silver'
+dol_gold_on = input.bool(true, 'Gold GC       ', inline = 'dolgc', group = gDOLMetalFeeds, tooltip = TIP_DOL_FEED)
+dol_gold = input.symbol('COMEX:GC1!', '', inline = 'dolgc', group = gDOLMetalFeeds, active = dol_gold_on)
+dol_silver_on = input.bool(true, 'Silver SI       ', inline = 'dolsi', group = gDOLMetalFeeds)
+dol_silver = input.symbol('COMEX:SI1!', '', inline = 'dolsi', group = gDOLMetalFeeds, active = dol_silver_on)
+dol_micro_gold_on = input.bool(true, 'Micro Gold  ', inline = 'dolmgc', group = gDOLMetalFeeds)
+dol_micro_gold = input.symbol('COMEX_MINI:MGC1!', '', inline = 'dolmgc', group = gDOLMetalFeeds, active = dol_micro_gold_on)
+dol_micro_silver_on = input.bool(true, 'Micro Silver ', inline = 'dolsil', group = gDOLMetalFeeds)
+dol_micro_silver = input.symbol('COMEX_MINI:SIL1!', '', inline = 'dolsil', group = gDOLMetalFeeds, active = dol_micro_silver_on)
+dol_gold_eur_on = input.bool(true, 'Gold / EUR   ', inline = 'dolxaueur', group = gDOLMetalFeeds)
+dol_gold_eur = input.symbol('OANDA:XAUEUR', '', inline = 'dolxaueur', group = gDOLMetalFeeds, active = dol_gold_eur_on)
+dol_gold_gbp_on = input.bool(true, 'Gold / GBP   ', inline = 'dolxaugbp', group = gDOLMetalFeeds)
+dol_gold_gbp = input.symbol('OANDA:XAUGBP', '', inline = 'dolxaugbp', group = gDOLMetalFeeds, active = dol_gold_gbp_on)
+dol_silver_eur_on = input.bool(true, 'Silver / EUR ', inline = 'dolxageur', group = gDOLMetalFeeds)
+dol_silver_eur = input.symbol('OANDA:XAGEUR', '', inline = 'dolxageur', group = gDOLMetalFeeds, active = dol_silver_eur_on)
+dol_silver_gbp_on = input.bool(true, 'Silver / GBP ', inline = 'dolxaggbp', group = gDOLMetalFeeds)
+dol_silver_gbp = input.symbol('OANDA:XAGGBP', '', inline = 'dolxaggbp', group = gDOLMetalFeeds, active = dol_silver_gbp_on)
+
+dol_cautions_show = input.bool(true, 'Table Cautions', group = gDOLCaution, tooltip = TIP_DOL_CAUTION)
+dol_caution_levels = input.bool(true, 'PDH / PDL Caution', group = gDOLCaution, active = dol_cautions_show)
+dol_caution_color = input.color(#ec8f00, 'Caution Color', group = gDOLCaution, active = dol_cautions_show)
+
+adr_length = input.int(5, 'ADR Length (Days)', options = [5, 10, 15, 20, 30], group = gADR, tooltip = TIP_ADR_LEN)
+adr_mode = input.string('Range', 'Projection Anchor', options = ['Range', 'Open'], group = gADR, tooltip = TIP_ADR_MODE)
+adr_upper_show = input.bool(false, 'Upper Line  ', inline = 'adrup', group = gADR)
+adr_upper_color = input.color(#18b311, '', inline = 'adrup', group = gADR, active = adr_upper_show)
+adr_upper_style_input = input.string('Dashed', '', options = ['Solid', 'Dashed', 'Dotted'], inline = 'adrup', group = gADR, active = adr_upper_show)
+adr_lower_show = input.bool(false, 'Lower Line  ', inline = 'adrdn', group = gADR)
+adr_lower_color = input.color(#dc3d3d, '', inline = 'adrdn', group = gADR, active = adr_lower_show)
+adr_lower_style_input = input.string('Dashed', '', options = ['Solid', 'Dashed', 'Dotted'], inline = 'adrdn', group = gADR, active = adr_lower_show)
+adr_line_width = input.int(1, 'Width / Offset  ', minval = 1, maxval = 4, inline = 'adrstyle', group = gADR, active = adr_upper_show or adr_lower_show)
+adr_line_offset = input.int(5, '', minval = 0, maxval = 50, inline = 'adrstyle', group = gADR, active = adr_upper_show or adr_lower_show)
+adr_labels_show = input.bool(true, 'Line Labels', group = gADR, active = adr_upper_show or adr_lower_show)
+adr_hit_color = input.color(#ec8f00, 'Reached Color', group = gADR, active = adr_upper_show or adr_lower_show)
+adr_caution_show = input.bool(true, 'ADR Reached Caution', group = gADR)
+
 // Table inputs
 
 wm_show = input.bool(true, 'Status Table              ', inline = 'gstats', group = gstable)
@@ -288,36 +391,70 @@ wm_assets_show = input.bool(true, 'ASSETS', inline = 'stfld', group = gstable, a
 max_calc_bars = input.int(1000, 'Calculated Bars', minval = 100, maxval = 5000, group = gPerformance)
 
 //==============================================================================
+// THEME ENGINE
+//==============================================================================
+chart_bg_lum = color.r(chart.bg_color) * 0.299 + color.g(chart.bg_color) * 0.587 + color.b(chart.bg_color) * 0.114
+is_dark = theme_mode == 'Dark' or (theme_mode == 'Auto (Match Chart)' and chart_bg_lum < 128)
+
+// ---- Dark palette (edit freely) ----
+const color DK_TEXT        = #d1d4dc
+const color DK_TEXT_SOFT   = #b2b5be
+const color DK_BULL_BODY   = #d1d4dc
+const color DK_BEAR_BODY   = #5d606b
+const color DK_BULL_BORDER = #ffffff
+const color DK_BEAR_BORDER = #9598a1
+const color DK_BULL_WICK   = #b2b5be
+const color DK_BEAR_WICK   = #9598a1
+// SMT line ranks: low TFs subtle, higher TFs brighter (inverse of light mode)
+const color DK_SMT_LTF     = #5a5d68   // 15m - 12H
+const color DK_SMT_1D      = #787b86
+const color DK_SMT_1W      = #9598a1
+const color DK_SMT_1M      = #b2b5be
+const color DK_SMT_3M      = #d1d4dc
+const color DK_SMT_12M     = #ffffff
+// DOL table
+const color DK_TBL_BG      = #1e222d
+const color DK_TBL_HEADER  = #2a2e39
+const color DK_TBL_BORDER  = #434651
+
+global_text_color   = is_dark ? DK_TEXT        : global_text_color_lt
+htf_sweep_color     = is_dark ? DK_TEXT_SOFT   : htf_sweep_color_lt
+htf_c123_color      = is_dark ? DK_TEXT        : htf_c123_color_lt
+htf_time_color      = is_dark ? DK_TEXT_SOFT   : htf_time_color_lt
+bull_color          = is_dark ? DK_BULL_BODY   : bull_color_lt
+bear_color          = is_dark ? DK_BEAR_BODY   : bear_color_lt
+bull_border_color   = is_dark ? DK_BULL_BORDER : bull_border_color_lt
+bear_border_color   = is_dark ? DK_BEAR_BORDER : bear_border_color_lt
+bull_wick_color     = is_dark ? DK_BULL_WICK   : bull_wick_color_lt
+bear_wick_color     = is_dark ? DK_BEAR_WICK   : bear_wick_color_lt
+smt_txt_all         = is_dark ? DK_TEXT_SOFT   : smt_txt_all_lt
+smt_15m_clr         = is_dark ? DK_SMT_LTF     : smt_15m_clr_lt
+smt_30m_clr         = is_dark ? DK_SMT_LTF     : smt_30m_clr_lt
+smt_1h_clr          = is_dark ? DK_SMT_LTF     : smt_1h_clr_lt
+smt_90m_clr         = is_dark ? DK_SMT_LTF     : smt_90m_clr_lt
+smt_4h_clr          = is_dark ? DK_SMT_LTF     : smt_4h_clr_lt
+smt_6h_clr          = is_dark ? DK_SMT_LTF     : smt_6h_clr_lt
+smt_7h_clr          = is_dark ? DK_SMT_LTF     : smt_7h_clr_lt
+smt_12h_clr         = is_dark ? DK_SMT_LTF     : smt_12h_clr_lt
+smt_1d_clr          = is_dark ? DK_SMT_1D      : smt_1d_clr_lt
+smt_1w_clr          = is_dark ? DK_SMT_1W      : smt_1w_clr_lt
+smt_1m_clr          = is_dark ? DK_SMT_1M      : smt_1m_clr_lt
+smt_3m_clr          = is_dark ? DK_SMT_3M      : smt_3m_clr_lt
+smt_12m_clr         = is_dark ? DK_SMT_12M     : smt_12m_clr_lt
+dol_bg_color        = is_dark ? DK_TBL_BG      : dol_bg_color_lt
+dol_header_color    = is_dark ? DK_TBL_HEADER  : dol_header_color_lt
+dol_border_color    = is_dark ? DK_TBL_BORDER  : dol_border_color_lt
+
+
+//==============================================================================
 // Performance gates
 //==============================================================================
 const int perf_htf_runtime_bars = 5000
 const int perf_cisd_runtime_bars = 200
 const int perf_smtf_runtime_bars = 200
-auto_sequence_fetch(string _tf, bool _enabled) =>
-    int _dir = 0
-    if _enabled
-        raw_dir = request.security(syminfo.tickerid, _tf, QTU.autoSequenceReq(), lookahead = barmerge.lookahead_on, calc_bars_count = 10)
-        _dir := raw_dir
-    _dir
 htf_auto_bucket_cur = QTU.htfAutoBucket(tf_sec, TF_SEC_3, TF_SEC_15, TF_SEC_60, TF_SEC_240, TF_SEC_D, TF_SEC_W, TF_SEC_M, TF_SEC_3M)
-auto_cmp_classic_tf_1 = QTU.autoSeqCompareTf(htf_auto_bucket_cur, false, 1)
-auto_cmp_classic_tf_2 = QTU.autoSeqCompareTf(htf_auto_bucket_cur, false, 2)
-auto_cmp_classic_tf_3 = QTU.autoSeqCompareTf(htf_auto_bucket_cur, false, 3)
-auto_cmp_gxt_tf_1 = QTU.autoSeqCompareTf(htf_auto_bucket_cur, true, 1)
-auto_cmp_gxt_tf_2 = QTU.autoSeqCompareTf(htf_auto_bucket_cur, true, 2)
-auto_cmp_gxt_tf_3 = QTU.autoSeqCompareTf(htf_auto_bucket_cur, true, 3)
-auto_sequence_p1_needed = auto_sequence_effective and QTU.autoSequencePaneNeeded(htf_auto_bucket_cur, 1)
-auto_sequence_p2_needed = auto_sequence_effective and QTU.autoSequencePaneNeeded(htf_auto_bucket_cur, 2)
-auto_sequence_p3_needed = auto_sequence_effective and QTU.autoSequencePaneNeeded(htf_auto_bucket_cur, 3)
-classic_dir_1 = auto_sequence_fetch(auto_cmp_classic_tf_1, QTU.autoSeqOk(auto_cmp_classic_tf_1, auto_sequence_p1_needed, tf_sec, perf_htf_runtime_bars, max_calc_bars, bar_index, last_bar_index))
-classic_dir_2 = auto_sequence_fetch(auto_cmp_classic_tf_2, QTU.autoSeqOk(auto_cmp_classic_tf_2, auto_sequence_p2_needed, tf_sec, perf_htf_runtime_bars, max_calc_bars, bar_index, last_bar_index))
-classic_dir_3 = auto_sequence_fetch(auto_cmp_classic_tf_3, QTU.autoSeqOk(auto_cmp_classic_tf_3, auto_sequence_p3_needed, tf_sec, perf_htf_runtime_bars, max_calc_bars, bar_index, last_bar_index))
-gxt_dir_1 = auto_sequence_fetch(auto_cmp_gxt_tf_1, QTU.autoSeqOk(auto_cmp_gxt_tf_1, auto_sequence_p1_needed, tf_sec, perf_htf_runtime_bars, max_calc_bars, bar_index, last_bar_index))
-gxt_dir_2 = auto_sequence_fetch(auto_cmp_gxt_tf_2, QTU.autoSeqOk(auto_cmp_gxt_tf_2, auto_sequence_p2_needed, tf_sec, perf_htf_runtime_bars, max_calc_bars, bar_index, last_bar_index))
-gxt_dir_3 = auto_sequence_fetch(auto_cmp_gxt_tf_3, QTU.autoSeqOk(auto_cmp_gxt_tf_3, auto_sequence_p3_needed, tf_sec, perf_htf_runtime_bars, max_calc_bars, bar_index, last_bar_index))
-[auto_pick_sequence, _] = QTU.autoSequencePick(htf_auto_bucket_cur, classic_dir_1, classic_dir_2, classic_dir_3, gxt_dir_1, gxt_dir_2, gxt_dir_3)
-auto_sequence_selected = auto_sequence_effective ? auto_pick_sequence : htf_sequence_mode
-effective_sequence_mode = auto_sequence_selected
+// Classic is the only ladder the Profiler ships. The library still takes the mode name verbatim.
+const string effective_sequence_mode = 'Classic Sequence'
 profilerDirectionVisible(int direction) =>
     activeDirection = profiler_bias_state.get(0)
     direction == 0 or activeDirection == 0 or direction == activeDirection
@@ -694,7 +831,7 @@ f_smt_seed_engine() =>
 profilerSmtMask = QTU.smtEnabledMaskFull(false, effective_sequence_mode, smt_15m_show, smt_30m_show, smt_90m_show, smt_1h_show, smt_4h_show, smt_6h_show, smt_7h_show, smt_12h_show, smt_1d_show, smt_1w_show, smt_1m_show, smt_3m_show, smt_12m_show)
 f_smt_rank_enabled(int rank) =>
     bit = rank == 1 ? 1 : rank == 2 ? 2 : rank == 3 ? 8 : rank == 4 ? 4 : rank == 5 ? 16 : rank == 6 ? 32 : rank == 7 ? 2048 : rank == 8 ? 4096 : rank == 9 ? 64 : rank == 10 ? 128 : rank == 11 ? 256 : rank == 12 ? 512 : 1024
-    auto_intraday = effective_sequence_mode == 'GXT Sequence' ? (rank == 2 or rank == 4 or rank == 6) : (rank == 1 or rank == 3 or rank == 5)
+    auto_intraday = rank == 1 or rank == 3 or rank == 5
     smt_auto_effective and rank <= 8 ? auto_intraday : QTU.smtMaskHas(profilerSmtMask, bit)
 
 f_smt_pair_enabled(int pairSlot) =>
@@ -1266,7 +1403,7 @@ profilerCisdAllowed(string sourceTf) =>
 profilerCisdRenderAllowed(int pane, int direction) =>
     (cisd_render_mode_input == 'All' or pane >= 2) and profilerDirectionVisible(direction)
 f_cisd_owner_visible(int owner) =>
-    not auto_sequence_effective ? owner == 0 : owner == QTU.sequenceOwner(effective_sequence_mode)
+    owner == 0
 // Host contract
 // Inputs: confirmed GXV sweep/C2 state and chart-confirmed OHLC history.
 // Outputs: one immutable formation payload, an explicit pending path, and an owned confirmed event.
@@ -1422,7 +1559,7 @@ cisd_event_pop_oldest_cycle() =>
         oldest = cisd_event_registry.pop()
         oldest.destroy()
 cisd_event_cleanup_state_cap() =>
-    while cisd_event_registry.size() > CISD_EVENT_STATE_CAP * (auto_sequence_effective ? 2 : 1)
+    while cisd_event_registry.size() > CISD_EVENT_STATE_CAP
         cisd_event_pop_oldest_cycle()
     0
 cisd_render_display_cap() =>
@@ -1671,6 +1808,387 @@ profilerKeySource.update_key_level_source(profilerKeyReady, key_levels_tf)
 else
     [float(na), int(na)]
 
+//==============================================================================
+// Draw on Liquidity (DOL) + Average Daily Range (ADR)
+//------------------------------------------------------------------------------
+// PDH/PDL are the previous completed trading day's extremes. ADR is the mean
+// high-low range of the last N completed days; the forming day never enters the
+// average. Confirmed daily references are available at the START of each day.
+// Developing extremes are accumulated in each asset's chart-timeframe context,
+// so historical intraday bars never see that day's final high or low early.
+//==============================================================================
+const string DOL_MARK_TAKEN = '✓'
+const string DOL_MARK_INTACT = '✕'
+const string DOL_MARK_WAIT = '–'
+const string DOL_GROUP_METALS = 'Metals'
+const string DOL_GROUP_OIL = 'Oil'
+const string DOL_GROUP_MINI = 'Mini Indices'
+const string DOL_GROUP_MICRO = 'Micro Indices'
+const string DOL_GROUP_CUSTOM = 'Custom'
+
+type DolRow
+    bool active = false
+    bool ready = false
+    bool isChart = false
+    string name = ''
+    float pdh = na
+    float pdl = na
+    float dayHigh = na
+    float dayLow = na
+    float adr = na
+    float mtick = na
+
+type AdrVisuals
+    line upper_line = na
+    label upper_label = na
+    line lower_line = na
+    label lower_label = na
+
+type DolTableVisuals
+    table grid = na
+    int layout = -1
+
+// Chart ticker IDs can encode session/settlement metadata. Normalize only DOL
+// identity/display comparisons; leave requested feeds and Classic routing intact.
+f_dol_symbol_key(string sym) =>
+    f_has_symbol(sym) ? str.upper(ticker.standard(sym)) : ''
+
+f_dol_same_symbol(string a, string b) =>
+    f_has_symbol(a) and f_has_symbol(b) and f_dol_symbol_key(a) == f_dol_symbol_key(b)
+
+// Continuous-contract suffixes are display noise ("MGC1!" -> "MGC").
+f_dol_strip_contract(string token) =>
+    string out = token
+    if str.length(out) > 2 and str.endswith(out, '!')
+        out := str.substring(out, 0, str.length(out) - 2)
+    out
+
+// Spot metals read better split ("XAUEUR" -> "XAU/EUR"), matching the DOL reference layout.
+f_dol_display_name(string sym) =>
+    string base = str.upper(f_dol_strip_contract(f_asset_token(f_dol_symbol_key(sym))))
+    bool spotMetal = str.length(base) == 6 and (str.startswith(base, 'XAU') or str.startswith(base, 'XAG') or str.startswith(base, 'XPT') or str.startswith(base, 'XPD'))
+    spotMetal ? str.substring(base, 0, 3) + '/' + str.substring(base, 3, 6) : base
+
+f_dol_chart_root() =>
+    string rt = na(syminfo.root) ? '' : syminfo.root
+    str.upper(str.length(rt) > 0 ? rt : f_dol_strip_contract(f_asset_token(syminfo.ticker)))
+
+f_dol_is_metal(string root) =>
+    str.contains(root, 'XAU') or str.contains(root, 'XAG') or str.contains(root, 'XPT') or str.contains(root, 'XPD') or str.contains(root, 'GOLD') or str.contains(root, 'SILVER') or root == 'GC' or root == 'MGC' or root == 'SI' or root == 'SIL' or root == 'HG' or root == 'MHG' or root == 'PL' or root == 'PA' or root == 'GLD' or root == 'SLV'
+
+f_dol_is_micro_index(string root) =>
+    root == 'MES' or root == 'MNQ' or root == 'MYM' or root == 'M2K' or root == 'MRTY'
+
+f_dol_is_mini_index(string root) =>
+    root == 'ES' or root == 'NQ' or root == 'YM' or root == 'RTY' or root == 'SP' or root == 'ND' or root == 'SPX' or root == 'NDX' or root == 'DJI' or root == 'RUT' or root == 'US500' or root == 'US100' or root == 'US30' or root == 'US2000' or root == 'SPY' or root == 'QQQ' or root == 'DIA' or root == 'IWM'
+
+f_dol_is_oil(string root) =>
+    root == 'HO' or root == 'CL' or root == 'RB'
+
+f_dol_is_mapped_metal(string root) =>
+    (syminfo.type == 'futures' and (root == 'GC' or root == 'SI' or root == 'MGC' or root == 'SIL')) or root == 'XAUEUR' or root == 'XAUGBP' or root == 'XAGEUR' or root == 'XAGGBP'
+
+f_dol_auto_group(string root) =>
+    syminfo.type == 'futures' and f_dol_is_oil(root) ? DOL_GROUP_OIL : f_dol_is_metal(root) ? DOL_GROUP_METALS : f_dol_is_micro_index(root) ? DOL_GROUP_MICRO : f_dol_is_mini_index(root) ? DOL_GROUP_MINI : DOL_GROUP_CUSTOM
+
+// Known futures roots only; dated/continuous contracts of the chart root are
+// not extra peers. Do not apply this root filter to unrelated/manual groups.
+f_dol_peer_root(string symbol) =>
+    string token = f_asset_token(f_dol_symbol_key(symbol))
+    string future = str.match(token, '^(MGC|SIL|GC|SI|HO|CL|RB)([1-9][0-9]*!|[FGHJKMNQUVXZ][0-9]{1,4})$')
+    str.length(future) > 0 ? str.match(token, '^(MGC|SIL|GC|SI|HO|CL|RB)') : token
+
+f_dol_is_oil_contract(string symbol) =>
+    str.length(str.match(f_asset_token(f_dol_symbol_key(symbol)), '^(HO|CL|RB)([1-9][0-9]*!|[FGHJKMNQUVXZ][0-9]{1,4})$')) > 0
+
+f_dol_feed(bool enabled, string symbol) =>
+    enabled and f_has_symbol(str.trim(symbol)) ? symbol : ''
+
+f_dol_peer(string symbol, string chartRoot, bool oilOnly) =>
+    string root = f_dol_peer_root(symbol)
+    f_has_symbol(symbol) and root != chartRoot and not f_dol_same_symbol(symbol, syminfo.tickerid) and (not oilOnly or f_dol_is_oil_contract(symbol)) ? symbol : ''
+
+f_dol_duplicate(string a, string b, bool byRoot) =>
+    f_dol_same_symbol(a, b) or (byRoot and f_has_symbol(a) and f_has_symbol(b) and f_dol_peer_root(a) == f_dol_peer_root(b))
+
+// Three peer slots; the optional chart row reuses the existing ADR snapshot.
+// Gold/silver currency charts always use GC/SI, never micro counterparts.
+f_dol_metal_peer(string root, int slot) =>
+    bool gold = root == 'GC' or root == 'MGC' or root == 'XAUEUR' or root == 'XAUGBP'
+    bool micro = root == 'MGC' or root == 'SIL'
+    bool currency = root == 'XAUEUR' or root == 'XAUGBP' or root == 'XAGEUR' or root == 'XAGGBP'
+    bool euro = root == 'XAUEUR' or root == 'XAGEUR'
+    string goldFuture = micro ? f_dol_feed(dol_micro_gold_on, dol_micro_gold) : f_dol_feed(dol_gold_on, dol_gold)
+    string silverFuture = micro ? f_dol_feed(dol_micro_silver_on, dol_micro_silver) : f_dol_feed(dol_silver_on, dol_silver)
+    string euroPair = gold ? f_dol_feed(dol_gold_eur_on, dol_gold_eur) : f_dol_feed(dol_silver_eur_on, dol_silver_eur)
+    string poundPair = gold ? f_dol_feed(dol_gold_gbp_on, dol_gold_gbp) : f_dol_feed(dol_silver_gbp_on, dol_silver_gbp)
+    slot == 1 ? (currency ? goldFuture : gold ? silverFuture : goldFuture) : slot == 2 ? (currency ? silverFuture : euroPair) : currency and euro ? poundPair : currency ? euroPair : poundPair
+
+// Mintick travels with the feed so every row prints at its own instrument's precision.
+f_dol_decimals(float mtick) =>
+    int digits = 0
+    float probe = na(mtick) or mtick <= 0 ? 0.01 : mtick
+    while digits < 8 and math.abs(probe - math.round(probe)) > 1e-9
+        probe := probe * 10
+        digits += 1
+    digits
+
+f_dol_format(int digits) =>
+    digits <= 0 ? '#' : digits == 1 ? '#.0' : digits == 2 ? '#.00' : digits == 3 ? '#.000' : digits == 4 ? '#.0000' : digits == 5 ? '#.00000' : digits == 6 ? '#.000000' : digits == 7 ? '#.0000000' : '#.00000000'
+
+f_dol_price_text(float price, float mtick) =>
+    na(price) ? DOL_MARK_WAIT : str.tostring(price, f_dol_format(f_dol_decimals(mtick)))
+
+f_dol_position(string pos) =>
+    pos == 'Top Left' ? position.top_left : pos == 'Top Center' ? position.top_center : pos == 'Top Right' ? position.top_right : pos == 'Middle Left' ? position.middle_left : pos == 'Middle Right' ? position.middle_right : pos == 'Bottom Left' ? position.bottom_left : pos == 'Bottom Center' ? position.bottom_center : position.bottom_right
+
+// Only completed daily bars enter PDH/PDL and ADR. Today's open/time are already
+// known at the daily open and are safe to map forward without an offset.
+f_dol_daily_req(simple int len) =>
+    float dayRange = high - low
+    float adrValue = ta.sma(dayRange, len)[1]
+    [high[1], low[1], open, adrValue, syminfo.mintick, time]
+
+f_dol_session_req() =>
+    int sessionTime = time('D')
+    bool newSession = na(sessionTime[1]) or sessionTime != sessionTime[1]
+    var float sessionHigh = na
+    var float sessionLow = na
+    sessionHigh := newSession ? high : math.max(nz(sessionHigh, high), high)
+    sessionLow := newSession ? low : math.min(nz(sessionLow, low), low)
+    [sessionHigh, sessionLow, sessionTime]
+
+// Two bounded requests per active asset; disabled slots make no data requests.
+// gaps_off retains a closed foreign market's last snapshot. The session key
+// prevents mixing its old extremes with references from a newly opened day.
+f_dol_snapshot(string symbol, bool enabled) =>
+    if enabled and f_has_symbol(str.trim(symbol))
+        [pdh, pdl, dayOpen, adrValue, mtick, dayTime] = request.security(symbol, 'D', f_dol_daily_req(adr_length), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on, ignore_invalid_symbol = true)
+        [dayHigh, dayLow, sessionTime] = request.security(symbol, timeframe.period, f_dol_session_req(), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off, ignore_invalid_symbol = true)
+        bool aligned = not na(dayTime) and dayTime == sessionTime
+        [pdh, pdl, aligned ? dayHigh : na, aligned ? dayLow : na, dayOpen, adrValue, mtick, dayTime]
+    else
+        [float(na), float(na), float(na), float(na), float(na), float(na), float(na), int(na)]
+
+//------------------------------------------------------------------------------
+// Asset group resolution
+//------------------------------------------------------------------------------
+dol_chart_root = f_dol_chart_root()
+dol_group_active = dol_group_mode == 'Auto' ? f_dol_auto_group(dol_chart_root) : dol_group_mode
+dol_tf_ok = chart.is_standard and not na(tf_sec) and tf_sec <= TF_SEC_D
+// Chart alerts work independently of visual toggles.
+dol_engine_on = dol_tf_ok
+
+f_dol_slot(string grp, bool metalsOn, string metals, bool oilOn, string oil, bool miniOn, string mini, bool microOn, string micro, bool customOn, string custom) =>
+    string selected = grp == DOL_GROUP_METALS ? metals : grp == DOL_GROUP_OIL ? oil : grp == DOL_GROUP_MINI ? mini : grp == DOL_GROUP_MICRO ? micro : custom
+    bool enabled = grp == DOL_GROUP_METALS ? metalsOn : grp == DOL_GROUP_OIL ? oilOn : grp == DOL_GROUP_MINI ? miniOn : grp == DOL_GROUP_MICRO ? microOn : customOn
+    f_dol_feed(enabled, selected)
+
+bool dol_auto_metals = dol_group_mode == 'Auto' and f_dol_is_mapped_metal(dol_chart_root)
+bool dol_auto_oil = dol_group_mode == 'Auto' and dol_group_active == DOL_GROUP_OIL
+bool dol_auto_peers = dol_auto_metals or dol_auto_oil
+string dol_selected_1 = dol_auto_metals ? f_dol_metal_peer(dol_chart_root, 1) : f_dol_slot(dol_group_active, dol_metals_1_on, dol_metals_1, dol_oil_1_on, dol_oil_1, dol_mini_1_on, dol_mini_1, dol_micro_1_on, dol_micro_1, dol_custom_1_on, dol_custom_1)
+string dol_selected_2 = dol_auto_metals ? f_dol_metal_peer(dol_chart_root, 2) : f_dol_slot(dol_group_active, dol_metals_2_on, dol_metals_2, dol_oil_2_on, dol_oil_2, dol_mini_2_on, dol_mini_2, dol_micro_2_on, dol_micro_2, dol_custom_2_on, dol_custom_2)
+string dol_selected_3 = dol_auto_metals ? f_dol_metal_peer(dol_chart_root, 3) : f_dol_slot(dol_group_active, dol_metals_3_on, dol_metals_3, dol_oil_3_on, dol_oil_3, dol_mini_3_on, dol_mini_3, dol_micro_3_on, dol_micro_3, dol_custom_3_on, dol_custom_3)
+string dol_raw_1 = dol_auto_peers ? f_dol_peer(dol_selected_1, dol_chart_root, dol_auto_oil) : dol_selected_1
+string dol_raw_2 = dol_auto_peers ? f_dol_peer(dol_selected_2, dol_chart_root, dol_auto_oil) : dol_selected_2
+string dol_raw_3 = dol_auto_peers ? f_dol_peer(dol_selected_3, dol_chart_root, dol_auto_oil) : dol_selected_3
+// Preserve deliberate all-disabled group fallback, but never let an enabled
+// blank feed or a filtered Auto peer silently request the chart instead.
+bool dol_slots_off = dol_group_active == DOL_GROUP_METALS ? not (dol_metals_1_on or dol_metals_2_on or dol_metals_3_on) : dol_group_active == DOL_GROUP_OIL ? not (dol_oil_1_on or dol_oil_2_on or dol_oil_3_on) : dol_group_active == DOL_GROUP_MINI ? not (dol_mini_1_on or dol_mini_2_on or dol_mini_3_on) : dol_group_active == DOL_GROUP_MICRO ? not (dol_micro_1_on or dol_micro_2_on or dol_micro_3_on) : not (dol_custom_1_on or dol_custom_2_on or dol_custom_3_on)
+bool dol_group_empty = not dol_auto_peers and dol_slots_off
+string dol_sym_1 = dol_group_empty ? syminfo.tickerid : dol_raw_1
+string dol_sym_2 = dol_group_empty ? '' : dol_raw_2
+string dol_sym_3 = dol_group_empty ? '' : dol_raw_3
+bool dol_use_1 = f_has_symbol(dol_sym_1)
+// Auto peers contain each root once. Existing/manual groups continue to keep
+// exchange-qualified feeds distinct even when their ticker tokens match.
+bool dol_use_2 = f_has_symbol(dol_sym_2) and not (dol_use_1 and f_dol_duplicate(dol_sym_2, dol_sym_1, dol_auto_peers))
+bool dol_use_3 = f_has_symbol(dol_sym_3) and not (dol_use_1 and f_dol_duplicate(dol_sym_3, dol_sym_1, dol_auto_peers)) and not (dol_use_2 and f_dol_duplicate(dol_sym_3, dol_sym_2, dol_auto_peers))
+
+[d1_pdh, d1_pdl, d1_dh, d1_dl, d1_do, d1_adr, d1_mt, d1_dt] = f_dol_snapshot(dol_sym_1, dol_engine_on and dol_show and dol_use_1)
+[d2_pdh, d2_pdl, d2_dh, d2_dl, d2_do, d2_adr, d2_mt, d2_dt] = f_dol_snapshot(dol_sym_2, dol_engine_on and dol_show and dol_use_2)
+[d3_pdh, d3_pdl, d3_dh, d3_dl, d3_do, d3_adr, d3_mt, d3_dt] = f_dol_snapshot(dol_sym_3, dol_engine_on and dol_show and dol_use_3)
+[dc_pdh, dc_pdl, dc_dh, dc_dl, dc_do, dc_adr, dc_mt, dc_dt] = f_dol_snapshot(syminfo.tickerid, dol_engine_on)
+
+bool dol_use_chart = dol_auto_peers and dol_auto_chart_show
+DolRow dol_row_chart = DolRow.new(dol_use_chart, dol_use_chart and not na(dc_pdh) and not na(dc_pdl), true, f_dol_display_name(syminfo.tickerid), dc_pdh, dc_pdl, dc_dh, dc_dl, dc_adr, dc_mt)
+DolRow dol_row_1 = DolRow.new(dol_use_1, dol_use_1 and not na(d1_pdh) and not na(d1_pdl), dol_use_1 and f_dol_same_symbol(dol_sym_1, syminfo.tickerid), f_dol_display_name(dol_sym_1), d1_pdh, d1_pdl, d1_dh, d1_dl, d1_adr, d1_mt)
+DolRow dol_row_2 = DolRow.new(dol_use_2, dol_use_2 and not na(d2_pdh) and not na(d2_pdl), dol_use_2 and f_dol_same_symbol(dol_sym_2, syminfo.tickerid), f_dol_display_name(dol_sym_2), d2_pdh, d2_pdl, d2_dh, d2_dl, d2_adr, d2_mt)
+DolRow dol_row_3 = DolRow.new(dol_use_3, dol_use_3 and not na(d3_pdh) and not na(d3_pdl), dol_use_3 and f_dol_same_symbol(dol_sym_3, syminfo.tickerid), f_dol_display_name(dol_sym_3), d3_pdh, d3_pdl, d3_dh, d3_dl, d3_adr, d3_mt)
+
+//------------------------------------------------------------------------------
+// ADR projections on the chart symbol
+//------------------------------------------------------------------------------
+bool adr_data_ok = dol_engine_on and not na(dc_adr) and dc_adr > 0 and not na(dc_dh) and not na(dc_dl)
+bool adr_open_anchor = adr_mode == 'Open'
+float adr_upper_level = not adr_data_ok ? na : adr_open_anchor ? dc_do + dc_adr * 0.5 : dc_dl + dc_adr
+float adr_lower_level = not adr_data_ok ? na : adr_open_anchor ? dc_do - dc_adr * 0.5 : dc_dh - dc_adr
+bool dol_new_chart_day = not na(dc_dt) and (na(dc_dt[1]) or dc_dt != dc_dt[1])
+// Preserve a reached status through later projection movement and reset daily.
+var bool adr_upper_hit = false
+var bool adr_lower_hit = false
+adr_upper_hit := adr_data_ok and ((not dol_new_chart_day and adr_upper_hit) or dc_dh >= adr_upper_level)
+adr_lower_hit := adr_data_ok and ((not dol_new_chart_day and adr_lower_hit) or dc_dl <= adr_lower_level)
+bool adr_reached = adr_upper_hit or adr_lower_hit
+
+bool chart_pdh_taken = dol_engine_on and not na(dc_pdh) and not na(dc_dh) and dc_dh >= dc_pdh
+bool chart_pdl_taken = dol_engine_on and not na(dc_pdl) and not na(dc_dl) and dc_dl <= dc_pdl
+
+f_sync_adr_level(line level_line, label level_label, bool enabled, int start_time, float price, string text_value, color line_color, string style_input, bool show_label) =>
+    line synced_line = level_line
+    label synced_label = level_label
+    bool ready = enabled and not na(start_time) and not na(price)
+    if ready
+        int end_time = f_key_level_future_time(adr_line_offset)
+        string level_style = f_key_level_line_style(style_input)
+        if na(synced_line)
+            synced_line := line.new(x1 = start_time, y1 = price, x2 = end_time, y2 = price, xloc = xloc.bar_time, extend = extend.none, color = line_color, style = level_style, width = adr_line_width)
+        else
+            line.set_xy1(synced_line, start_time, price)
+            line.set_xy2(synced_line, end_time, price)
+            line.set_color(synced_line, line_color)
+            line.set_style(synced_line, level_style)
+            line.set_width(synced_line, adr_line_width)
+        if show_label
+            if na(synced_label)
+                synced_label := label.new(x = end_time, y = price, text = text_value, xloc = xloc.bar_time, yloc = yloc.price, style = label.style_label_left, color = color.new(color.white, 100), textcolor = line_color, size = size.tiny)
+            else
+                label.set_xy(synced_label, end_time, price)
+                label.set_text(synced_label, text_value)
+                label.set_textcolor(synced_label, line_color)
+        else if not na(synced_label)
+            label.delete(synced_label)
+            synced_label := na
+    else
+        if not na(synced_line)
+            line.delete(synced_line)
+            synced_line := na
+        if not na(synced_label)
+            label.delete(synced_label)
+            synced_label := na
+    [synced_line, synced_label]
+
+var AdrVisuals adrVisuals = AdrVisuals.new()
+method draw_adr_levels(AdrVisuals this) =>
+    color upperColor = adr_upper_hit ? adr_hit_color : adr_upper_color
+    color lowerColor = adr_lower_hit ? adr_hit_color : adr_lower_color
+    // A mean can have fractional points even on an integer-tick instrument.
+    float adrPrecision = math.min(dc_mt, 0.01)
+    string upperText = 'ADR ' + str.tostring(adr_length) + ' ▲ ' + f_dol_price_text(adr_upper_level, adrPrecision)
+    string lowerText = 'ADR ' + str.tostring(adr_length) + ' ▼ ' + f_dol_price_text(adr_lower_level, adrPrecision)
+    [nextUpperLine, nextUpperLabel] = f_sync_adr_level(this.upper_line, this.upper_label, adr_data_ok and adr_upper_show, dc_dt, adr_upper_level, upperText, upperColor, adr_upper_style_input, adr_labels_show)
+    [nextLowerLine, nextLowerLabel] = f_sync_adr_level(this.lower_line, this.lower_label, adr_data_ok and adr_lower_show, dc_dt, adr_lower_level, lowerText, lowerColor, adr_lower_style_input, adr_labels_show)
+    this.upper_line := nextUpperLine
+    this.upper_label := nextUpperLabel
+    this.lower_line := nextLowerLine
+    this.lower_label := nextLowerLabel
+    this
+
+//------------------------------------------------------------------------------
+// DOL table rendering
+//------------------------------------------------------------------------------
+var DolTableVisuals dolVisuals = DolTableVisuals.new()
+
+f_dol_head_cell(table grid, int col, int row, string text_value) =>
+    table.cell(grid, col, row, text_value, text_color = global_text_color, text_size = dol_text_size, bgcolor = dol_header_color, text_font_family = global_font_family, text_halign = text.align_center, text_formatting = text.format_bold)
+
+f_dol_span_row(table grid, int row, string text_value, color text_clr, color bg_clr, string halign) =>
+    table.cell(grid, 0, row, text_value, text_color = text_clr, text_size = dol_text_size, bgcolor = bg_clr, text_font_family = global_font_family, text_halign = halign)
+    row + 1
+
+f_dol_used_color(float used) =>
+    na(used) ? global_text_color : used >= 100 ? dol_taken_color : used >= 80 ? dol_caution_color : global_text_color
+
+method render_dol(DolRow this, table grid, int row, bool adr_col, bool used_col) =>
+    color rowBg = dol_highlight_chart and this.isChart ? dol_header_color : dol_bg_color
+    bool hiTaken = this.ready and not na(this.dayHigh) and this.dayHigh >= this.pdh
+    bool loTaken = this.ready and not na(this.dayLow) and this.dayLow <= this.pdl
+    bool hiReady = this.ready and not na(this.dayHigh)
+    bool loReady = this.ready and not na(this.dayLow)
+    string hiMark = not hiReady ? DOL_MARK_WAIT : hiTaken ? DOL_MARK_TAKEN : DOL_MARK_INTACT
+    string loMark = not loReady ? DOL_MARK_WAIT : loTaken ? DOL_MARK_TAKEN : DOL_MARK_INTACT
+    string hiPrice = f_dol_price_text(this.pdh, this.mtick)
+    string loPrice = f_dol_price_text(this.pdl, this.mtick)
+    string hiText = dol_show_prices ? hiMark + ' ' + hiPrice : hiMark
+    string loText = dol_show_prices ? loMark + ' ' + loPrice : loMark
+    table.cell(grid, 0, row, this.name, text_color = global_text_color, text_size = dol_text_size, bgcolor = rowBg, text_font_family = global_font_family, text_halign = text.align_center, text_formatting = this.isChart and dol_highlight_chart ? text.format_bold : text.format_none, tooltip = this.ready ? 'Exchange trading day; ✓ taken / ✕ intact' : 'Daily data unavailable for this symbol')
+    table.cell(grid, 1, row, hiText, text_color = not hiReady ? global_text_color : hiTaken ? dol_taken_color : dol_intact_color, text_size = dol_text_size, bgcolor = rowBg, text_font_family = global_font_family, text_halign = text.align_center, tooltip = 'PDH ' + hiPrice)
+    table.cell(grid, 2, row, loText, text_color = not loReady ? global_text_color : loTaken ? dol_taken_color : dol_intact_color, text_size = dol_text_size, bgcolor = rowBg, text_font_family = global_font_family, text_halign = text.align_center, tooltip = 'PDL ' + loPrice)
+    if adr_col
+        table.cell(grid, 3, row, f_dol_price_text(this.adr, math.min(this.mtick, 0.01)), text_color = global_text_color, text_size = dol_text_size, bgcolor = rowBg, text_font_family = global_font_family, text_halign = text.align_center, tooltip = str.tostring(adr_length) + ' completed trading days; forming day excluded')
+    if used_col
+        float dayRange = not na(this.dayHigh) and not na(this.dayLow) ? this.dayHigh - this.dayLow : na
+        float used = not na(dayRange) and not na(this.adr) and this.adr > 0 ? dayRange / this.adr * 100 : na
+        table.cell(grid, 4, row, na(used) ? DOL_MARK_WAIT : str.tostring(math.round(used)) + '%', text_color = f_dol_used_color(used), text_size = dol_text_size, bgcolor = rowBg, text_font_family = global_font_family, text_halign = text.align_center, tooltip = 'Today\'s range as a share of the ADR')
+    [row + 1, hiTaken, loTaken]
+
+method draw_dol_table(DolTableVisuals this) =>
+    bool adrCol = dol_show_adr_col
+    bool usedCol = dol_show_adr_col and dol_show_used_col
+    int lastCol = usedCol ? 4 : adrCol ? 3 : 2
+    string pdhTaken = ''
+    string pdlTaken = ''
+    int assetCount = 0
+    for assetRow in array.from(dol_row_chart, dol_row_1, dol_row_2, dol_row_3)
+        if assetRow.active
+            assetCount += 1
+            if assetRow.ready and not na(assetRow.dayHigh) and assetRow.dayHigh >= assetRow.pdh
+                pdhTaken := pdhTaken + (str.length(pdhTaken) > 0 ? ', ' : '') + assetRow.name
+            if assetRow.ready and not na(assetRow.dayLow) and assetRow.dayLow <= assetRow.pdl
+                pdlTaken := pdlTaken + (str.length(pdlTaken) > 0 ? ', ' : '') + assetRow.name
+    // Bias is read at render time, after the Classic engine updates this bar.
+    int dolBias = bias_off_mode ? 0 : bias_engine_dir
+    bool hiNote = dol_cautions_show and dol_caution_levels and dolBias >= 0 and str.length(pdhTaken) > 0
+    bool loNote = dol_cautions_show and dol_caution_levels and dolBias <= 0 and str.length(pdlTaken) > 0
+    bool adrNote = dol_cautions_show and adr_caution_show and adr_reached
+    int layout = (hiNote ? 1 : 0) + (loNote ? 2 : 0) + (adrNote ? 4 : 0)
+    int baseRows = (dol_title_show ? 1 : 0) + 1 + assetCount
+    int rows = baseRows + (hiNote ? 1 : 0) + (loNote ? 1 : 0) + (adrNote ? 1 : 0)
+    // Pine cannot unmerge cells. Rebuild only when caution geometry changes.
+    if na(this.grid) or this.layout != layout
+        table.delete(this.grid)
+        this.grid := table.new(f_dol_position(dol_position), dol_tf_ok ? lastCol + 1 : 1, dol_tf_ok ? rows : 1, bgcolor = dol_bg_color, frame_color = dol_border_color, frame_width = 1, border_color = dol_border_color, border_width = 1)
+        this.layout := layout
+        if dol_tf_ok
+            if dol_title_show
+                table.merge_cells(this.grid, 0, 0, lastCol, 0)
+            if rows > baseRows
+                for noteRow = baseRows to rows - 1
+                    table.merge_cells(this.grid, 0, noteRow, lastCol, noteRow)
+    int row = 0
+    if not dol_tf_ok
+        row := f_dol_span_row(this.grid, row, 'DOL needs a standard, time-based chart of 1D or lower.', global_text_color, dol_bg_color, text.align_center)
+    else
+        if dol_title_show
+            row := f_dol_span_row(this.grid, row, 'DRAW ON LIQUIDITY', global_text_color, dol_header_color, text.align_center)
+        f_dol_head_cell(this.grid, 0, row, 'Asset')
+        f_dol_head_cell(this.grid, 1, row, 'PDH')
+        f_dol_head_cell(this.grid, 2, row, 'PDL')
+        if adrCol
+            f_dol_head_cell(this.grid, 3, row, 'ADR ' + str.tostring(adr_length))
+        if usedCol
+            f_dol_head_cell(this.grid, 4, row, 'Used')
+        row += 1
+        for assetRow in array.from(dol_row_chart, dol_row_1, dol_row_2, dol_row_3)
+            if assetRow.active
+                [nextRow, hiTaken, loTaken] = assetRow.render_dol(this.grid, row, adrCol, usedCol)
+                row := nextRow
+        if hiNote
+            row := f_dol_span_row(this.grid, row, 'CAUTION: PDH taken on ' + pdhTaken + '.', dol_caution_color, dol_bg_color, text.align_left)
+        if loNote
+            row := f_dol_span_row(this.grid, row, 'CAUTION: PDL taken on ' + pdlTaken + '.', dol_caution_color, dol_bg_color, text.align_left)
+        if adrNote
+            row := f_dol_span_row(this.grid, row, 'CAUTION: ADR reached — volatility may decline.', dol_caution_color, dol_bg_color, text.align_left)
+    this
+
+//------------------------------------------------------------------------------
+// DOL / ADR alerts
+//------------------------------------------------------------------------------
+alertcondition(chart_pdh_taken and (dol_new_chart_day or not chart_pdh_taken[1]), 'DOL • PDH Taken', 'GXV Profiler: previous daily high taken on {{ticker}}.')
+alertcondition(chart_pdl_taken and (dol_new_chart_day or not chart_pdl_taken[1]), 'DOL • PDL Taken', 'GXV Profiler: previous daily low taken on {{ticker}}.')
+alertcondition(adr_reached and (dol_new_chart_day or not adr_reached[1]), 'DOL • ADR Reached', 'GXV Profiler: ADR reached on {{ticker}} - volatility may decline.')
+
 type HtfPairCandle
     float o
     float h
@@ -1688,12 +2206,6 @@ var ltf = timeframe.period
 var htf_1_candles = array.new<UDT_HTF_Candle>()
 var htf_2_candles = array.new<UDT_HTF_Candle>()
 var htf_3_candles = array.new<UDT_HTF_Candle>()
-var htf_1_candles_classic = array.new<UDT_HTF_Candle>()
-var htf_2_candles_classic = array.new<UDT_HTF_Candle>()
-var htf_3_candles_classic = array.new<UDT_HTF_Candle>()
-var htf_1_candles_gxt = array.new<UDT_HTF_Candle>()
-var htf_2_candles_gxt = array.new<UDT_HTF_Candle>()
-var htf_3_candles_gxt = array.new<UDT_HTF_Candle>()
 method reset_draw_refs(array<UDT_HTF_Candle> candles) =>
     for candle in candles
         candle.low_line := na
@@ -1717,12 +2229,6 @@ method clean_bin(UDT_Store store) =>
     htf_1_candles.reset_draw_refs()
     htf_2_candles.reset_draw_refs()
     htf_3_candles.reset_draw_refs()
-    htf_1_candles_classic.reset_draw_refs()
-    htf_2_candles_classic.reset_draw_refs()
-    htf_3_candles_classic.reset_draw_refs()
-    htf_1_candles_gxt.reset_draw_refs()
-    htf_2_candles_gxt.reset_draw_refs()
-    htf_3_candles_gxt.reset_draw_refs()
 
 
 htf_live_eval_ok() =>
@@ -1810,7 +2316,7 @@ htf_cisd_prune_formations() =>
             stale = formation.source_x1 < min_source_bar
             if stale and not htf_cisd_active_event_exists(formation.source_key, formation.pane, formation.owner)
                 cisd_formation_registry.remove(formation_index)
-    while cisd_formation_registry.size() > CISD_FORMATION_REGISTRY_CAP * (auto_sequence_effective ? 2 : 1)
+    while cisd_formation_registry.size() > CISD_FORMATION_REGISTRY_CAP
         cisd_formation_registry.remove(0)
     0
 htf_cisd_source_dead_before_bar(UDT_Sweep sweep, int origin_bar) =>
@@ -2430,7 +2936,21 @@ f_draw_htf_pane_smt_lines(array<UDT_HTF_Candle> candles) =>
                 smt_line = line.new(x1 = previous.wick_x, y1 = previous.l, x2 = candle.wick_x, y2 = candle.l, xloc = xloc.bar_index, color = smt_div_line_color2, style = line.style_solid, width = 1)
                 bin.bin_ln.push(smt_line)
     0
+f_htf_time_format(float sec) =>
+    sec >= 2592000 ? 'MMM yy' : sec >= 259200 ? 'dd MMM' : sec >= 86400 ? 'EEE dd' : 'HH:mm'
 
+f_draw_htf_time_labels(array<UDT_HTF_Candle> candles, string tf) =>
+    if htf_time_show
+        sec = QTU.htfSeconds(tf)
+        fmt = f_htf_time_format(na(sec) ? 0 : sec)
+        tz = htf_time_tz_input == 'Exchange' ? syminfo.timezone : htf_time_tz_input
+        above = htf_time_position == 'Top'
+        for [index, candle] in candles
+            if label.all.size() < 490
+                pad = f_label_pad(candle.h, candle.l, syminfo.mintick) * htf_time_gap
+                y = above ? candle.h + pad : candle.l - pad
+                bin.bin_lbl.push(label.new(x = candle.wick_x, y = y, text = str.format_time(candle.ot, fmt, tz), xloc = xloc.bar_index, yloc = yloc.price, color = #FFFFFF00, style = above ? label.style_label_down : label.style_label_up, textcolor = htf_time_color, size = htf_time_size, text_font_family = global_font_family))
+    0
 // Each owner/pane/timeframe owns correlated history; AUTO switching never repurposes a bank.
 profilerSyncHtfFeatures(array<UDT_HTF_Candle> candles, string sourceKey, bool enabled) =>
     if enabled and candles.size() > 0
@@ -2789,6 +3309,7 @@ method plot_htf(array<UDT_HTF_Candle> htf_candles, HtfPaneCfg cfg, float shared_
             candle.draw_htf_candle(index, cfg, htf_candles)
     if cfg.htf_show and cfg.candle_show
         htf_candles.render_c123_labels(c123_i, c123_j, c123_bull, c123_c2_on, c123_c3_on)
+        f_draw_htf_time_labels(htf_candles, cfg.tf)   // <-- new
     if cfg.htf_show and cfg.candle_show
         f_draw_htf_pane_smt_lines(htf_candles)
         f_draw_htf_pane_psp_markers(htf_candles)
@@ -2923,19 +3444,15 @@ htf3_count_enabled = htf3_count > 0
 htf1_len = math.max(1, htf1_count)
 htf2_len = math.max(1, htf2_count)
 htf3_len = math.max(1, htf3_count)
-htf_sequence_is_gxt = effective_sequence_mode == 'GXT Sequence'
-htf_classic_tf_1 = QTU.htfAutoTf(htf_auto_bucket_cur, 1, 'Classic Sequence')
-htf_classic_tf_2 = QTU.htfAutoTf(htf_auto_bucket_cur, 2, 'Classic Sequence')
-htf_classic_tf_3 = QTU.htfAutoTf(htf_auto_bucket_cur, 3, 'Classic Sequence')
-htf_gxt_tf_1 = QTU.htfAutoTf(htf_auto_bucket_cur, 1, 'GXT Sequence')
-htf_gxt_tf_2 = QTU.htfAutoTf(htf_auto_bucket_cur, 2, 'GXT Sequence')
-htf_gxt_tf_3 = QTU.htfAutoTf(htf_auto_bucket_cur, 3, 'GXT Sequence')
+htf_auto_tf_1 = QTU.htfAutoTf(htf_auto_bucket_cur, 1, effective_sequence_mode)
+htf_auto_tf_2 = QTU.htfAutoTf(htf_auto_bucket_cur, 2, effective_sequence_mode)
+htf_auto_tf_3 = QTU.htfAutoTf(htf_auto_bucket_cur, 3, effective_sequence_mode)
 htf_manual_tf_1 = QTU.actualTf(htf_sweeps_tf_1_custom_tf)
 htf_manual_tf_2 = QTU.actualTf(htf_sweeps_tf_2_custom_tf)
 htf_manual_tf_3 = QTU.actualTf(htf_sweeps_tf_3_custom_tf)
-actual_tf_1 = htf_auto ? (htf_sequence_is_gxt ? htf_gxt_tf_1 : htf_classic_tf_1) : htf_manual_tf_1
-actual_tf_2 = htf_auto ? (htf_sequence_is_gxt ? htf_gxt_tf_2 : htf_classic_tf_2) : htf_manual_tf_2
-actual_tf_3 = htf_auto ? (htf_sequence_is_gxt ? htf_gxt_tf_3 : htf_classic_tf_3) : htf_manual_tf_3
+actual_tf_1 = htf_auto ? htf_auto_tf_1 : htf_manual_tf_1
+actual_tf_2 = htf_auto ? htf_auto_tf_2 : htf_manual_tf_2
+actual_tf_3 = htf_auto ? htf_auto_tf_3 : htf_manual_tf_3
 htf1_close_time = time_close(actual_tf_1)
 htf2_close_time = time_close(actual_tf_2)
 htf3_close_time = time_close(actual_tf_3)
@@ -2961,52 +3478,18 @@ htf3_bias_internal = bias_auto_mode and htf3_ready
 var string htf1_source_tf = ""
 var string htf2_source_tf = ""
 var string htf3_source_tf = ""
-if auto_sequence_effective
-    htf1_classic_cfg = f_htf_cfg(1, htf_classic_tf_1, htf1_count_enabled)
-    htf2_classic_cfg = f_htf_cfg(2, htf_classic_tf_2, htf2_count_enabled)
-    htf3_classic_cfg = f_htf_cfg(3, htf_classic_tf_3, htf3_count_enabled)
-    htf1_gxt_cfg = f_htf_cfg(1, htf_gxt_tf_1, htf1_count_enabled)
-    htf2_gxt_cfg = f_htf_cfg(2, htf_gxt_tf_2, htf2_count_enabled)
-    htf3_gxt_cfg = f_htf_cfg(3, htf_gxt_tf_3, htf3_count_enabled)
-    htf1_classic_runtime_on = htf1_count_enabled and QTU.htfRuntimeOn(htf_classic_tf_1, htf1_len, tf_sec, perf_htf_runtime_bars, max_calc_bars, bar_index, last_bar_index)
-    htf2_classic_runtime_on = htf2_count_enabled and QTU.htfRuntimeOn(htf_classic_tf_2, htf2_len, tf_sec, perf_htf_runtime_bars, max_calc_bars, bar_index, last_bar_index)
-    htf3_classic_runtime_on = htf3_count_enabled and QTU.htfRuntimeOn(htf_classic_tf_3, htf3_len, tf_sec, perf_htf_runtime_bars, max_calc_bars, bar_index, last_bar_index)
-    htf1_gxt_runtime_on = htf1_count_enabled and QTU.htfRuntimeOn(htf_gxt_tf_1, htf1_len, tf_sec, perf_htf_runtime_bars, max_calc_bars, bar_index, last_bar_index)
-    htf2_gxt_runtime_on = htf2_count_enabled and QTU.htfRuntimeOn(htf_gxt_tf_2, htf2_len, tf_sec, perf_htf_runtime_bars, max_calc_bars, bar_index, last_bar_index)
-    htf3_gxt_runtime_on = htf3_count_enabled and QTU.htfRuntimeOn(htf_gxt_tf_3, htf3_len, tf_sec, perf_htf_runtime_bars, max_calc_bars, bar_index, last_bar_index)
-    htf1_classic_internal = (cisd_show and perf_cisd_runtime_on and profilerCisdAllowed(htf_classic_tf_1)) or (bias_auto_mode and htf1_classic_cfg.show)
-    htf2_classic_internal = (cisd_show and perf_cisd_runtime_on and profilerCisdAllowed(htf_classic_tf_2)) or (bias_auto_mode and htf2_classic_cfg.show)
-    htf3_classic_internal = (cisd_show and perf_cisd_runtime_on and profilerCisdAllowed(htf_classic_tf_3)) or (bias_auto_mode and htf3_classic_cfg.show)
-    htf1_gxt_internal = (cisd_show and perf_cisd_runtime_on and profilerCisdAllowed(htf_gxt_tf_1)) or (bias_auto_mode and htf1_gxt_cfg.show)
-    htf2_gxt_internal = (cisd_show and perf_cisd_runtime_on and profilerCisdAllowed(htf_gxt_tf_2)) or (bias_auto_mode and htf2_gxt_cfg.show)
-    htf3_gxt_internal = (cisd_show and perf_cisd_runtime_on and profilerCisdAllowed(htf_gxt_tf_3)) or (bias_auto_mode and htf3_gxt_cfg.show)
-    htf_1_candles_classic := f_update_htf_pane(htf_1_candles_classic, htf1_classic_cfg, 1, 1, htf1_len, htf1_classic_runtime_on, htf1_classic_internal)
-    htf_2_candles_classic := f_update_htf_pane(htf_2_candles_classic, htf2_classic_cfg, 2, 1, htf2_len, htf2_classic_runtime_on, htf2_classic_internal)
-    htf_3_candles_classic := f_update_htf_pane(htf_3_candles_classic, htf3_classic_cfg, 3, 1, htf3_len, htf3_classic_runtime_on, htf3_classic_internal)
-    htf_1_candles_gxt := f_update_htf_pane(htf_1_candles_gxt, htf1_gxt_cfg, 1, 2, htf1_len, htf1_gxt_runtime_on, htf1_gxt_internal)
-    htf_2_candles_gxt := f_update_htf_pane(htf_2_candles_gxt, htf2_gxt_cfg, 2, 2, htf2_len, htf2_gxt_runtime_on, htf2_gxt_internal)
-    htf_3_candles_gxt := f_update_htf_pane(htf_3_candles_gxt, htf3_gxt_cfg, 3, 2, htf3_len, htf3_gxt_runtime_on, htf3_gxt_internal)
-    if htf_sequence_is_gxt
-        htf_1_candles := htf_1_candles_gxt
-        htf_2_candles := htf_2_candles_gxt
-        htf_3_candles := htf_3_candles_gxt
-    else
-        htf_1_candles := htf_1_candles_classic
-        htf_2_candles := htf_2_candles_classic
-        htf_3_candles := htf_3_candles_classic
-else
-    if htf1_source_tf != actual_tf_1
-        f_clear_htf_source(htf_1_candles)
-        htf1_source_tf := actual_tf_1
-    if htf2_source_tf != actual_tf_2
-        f_clear_htf_source(htf_2_candles)
-        htf2_source_tf := actual_tf_2
-    if htf3_source_tf != actual_tf_3
-        f_clear_htf_source(htf_3_candles)
-        htf3_source_tf := actual_tf_3
-    htf_1_candles := f_update_htf_pane(htf_1_candles, htf1_cfg, 1, 0, htf1_len, htf1_runtime_on, htf1_cisd_internal or htf1_bias_internal)
-    htf_2_candles := f_update_htf_pane(htf_2_candles, htf2_cfg, 2, 0, htf2_len, htf2_runtime_on, htf2_cisd_internal or htf2_bias_internal)
-    htf_3_candles := f_update_htf_pane(htf_3_candles, htf3_cfg, 3, 0, htf3_len, htf3_runtime_on, htf3_cisd_internal or htf3_bias_internal)
+if htf1_source_tf != actual_tf_1
+    f_clear_htf_source(htf_1_candles)
+    htf1_source_tf := actual_tf_1
+if htf2_source_tf != actual_tf_2
+    f_clear_htf_source(htf_2_candles)
+    htf2_source_tf := actual_tf_2
+if htf3_source_tf != actual_tf_3
+    f_clear_htf_source(htf_3_candles)
+    htf3_source_tf := actual_tf_3
+htf_1_candles := f_update_htf_pane(htf_1_candles, htf1_cfg, 1, 0, htf1_len, htf1_runtime_on, htf1_cisd_internal or htf1_bias_internal)
+htf_2_candles := f_update_htf_pane(htf_2_candles, htf2_cfg, 2, 0, htf2_len, htf2_runtime_on, htf2_cisd_internal or htf2_bias_internal)
+htf_3_candles := f_update_htf_pane(htf_3_candles, htf3_cfg, 3, 0, htf3_len, htf3_runtime_on, htf3_cisd_internal or htf3_bias_internal)
 bias_pane_count = (htf1_ready ? 1 : 0) + (htf2_ready ? 1 : 0) + (htf3_ready ? 1 : 0)
 // Pending permission follows pane order, not the custom timeframe's duration.
 bias_highest_pane = htf3_ready ? 3 : htf2_ready ? 2 : htf1_ready ? 1 : 0
@@ -3020,15 +3503,17 @@ profiler_bias_state.set(0, bias_engine_dir)
 //==============================================================================
 // Stats table rendering
 //==============================================================================
-var wm_table = table.new(position.bottom_center, 4, 5, bgcolor=#FFFFFF00, frame_color=#FFFFFF00, frame_width=0, border_color=#FFFFFF00, border_width=0)
+// Reserve distinct positions before creating either table, including on first draw.
+wm_effective_position = dol_show and wm_position == dol_position ? (wm_position == 'Top Center' ? 'Bottom Center' : 'Top Center') : wm_position
+var wm_table = table.new(f_dol_position(wm_effective_position), 4, 5, bgcolor=#FFFFFF00, frame_color=#FFFFFF00, frame_width=0, border_color=#FFFFFF00, border_width=0)
 f_update_watermark() =>
-    QTU.renderStatusTable(wm_table, wm_position, global_font_family, wm_model_show, wm_bias_show, wm_auto_show, wm_assets_show, tf, actual_tf_2, bias_engine_dir, bias_auto_mode, auto_sequence_effective, smt_auto_effective, bias_off_mode, syminfo.ticker, corr_pair1_ok, csym, corr_pair2_ok, tsym3, status_bull_color, status_bear_color, status_neutral_color, status_hl_color, global_text_color)
+    QTU.renderStatusTable(wm_table, wm_effective_position, global_font_family, wm_model_show, wm_bias_show, wm_auto_show, wm_assets_show, tf, actual_tf_2, bias_engine_dir, bias_auto_mode, false, smt_auto_effective, bias_off_mode, syminfo.ticker, corr_pair1_ok, csym, corr_pair2_ok, tsym3, status_bull_color, status_bear_color, status_neutral_color, status_hl_color, global_text_color)
     if wm_model_show
-        modelText = (effective_sequence_mode == 'GXT Sequence' ? 'GXT ' : 'ICT ') + QTU.htfLabel(tf) + ' - ' + QTU.htfLabel(actual_tf_2)
+        modelText = 'ICT ' + QTU.htfLabel(tf) + ' - ' + QTU.htfLabel(actual_tf_2)
         table.cell_set_text(wm_table, 0, 2, QTU.fieldDash('MODEL', modelText))
         table.cell_set_text(wm_table, 0, 3, modelText)
     if wm_auto_show
-        autoState = QTU.autoText(bias_auto_mode, auto_sequence_effective, smt_auto_effective)
+        autoState = QTU.autoText(bias_auto_mode, false, smt_auto_effective)
         autoColor = autoState == 'ON ●' ? color.green : autoState == 'HYBRID ●' ? color.orange : color.red
         table.cell_set_text_color(wm_table, 2, 3, autoColor)
     0
@@ -3084,15 +3569,10 @@ smtf_sides := profilerSmtfSides(smtf_store, smtf_sides)
 if barstate.islast
     profilerSmtfRender(smtf_store, smtf_sides)
 
-// Maintain both fixed-sequence CISD histories; only the selected owner's events are displayed.
-if auto_sequence_effective
-    htf_cisd_spawn_from_sweeps(htf_1_candles_classic, htf_2_candles_classic, htf_3_candles_classic, 1, profilerCisdAllowed(htf_classic_tf_1), profilerCisdAllowed(htf_classic_tf_2), profilerCisdAllowed(htf_classic_tf_3))
-    htf_cisd_spawn_from_sweeps(htf_1_candles_gxt, htf_2_candles_gxt, htf_3_candles_gxt, 2, profilerCisdAllowed(htf_gxt_tf_1), profilerCisdAllowed(htf_gxt_tf_2), profilerCisdAllowed(htf_gxt_tf_3))
-else
-    htf_cisd_spawn_from_sweeps(htf_1_candles, htf_2_candles, htf_3_candles, 0, htf1_cisd_internal, htf2_cisd_internal, htf3_cisd_internal)
+htf_cisd_spawn_from_sweeps(htf_1_candles, htf_2_candles, htf_3_candles, 0, htf1_cisd_internal, htf2_cisd_internal, htf3_cisd_internal)
 
 if barstate.islast
-    f_draw_on_chart_early_cisd(auto_sequence_effective ? QTU.sequenceOwner(effective_sequence_mode) : 0, htf1_cisd_internal, htf2_cisd_internal, htf3_cisd_internal)
+    f_draw_on_chart_early_cisd(0, htf1_cisd_internal, htf2_cisd_internal, htf3_cisd_internal)
     float shared_htf_label_top = na
     float shared_htf_label_bottom = na
     _align_htf_labels = htf_label_alignment == 'Align'
@@ -3110,10 +3590,13 @@ if barstate.islast
     bias_lbl_1 = bias_auto_mode and bias_auto_dir != 0 and bias_dir_1 == bias_auto_dir
     bias_lbl_2 = bias_auto_mode and bias_auto_dir != 0 and bias_dir_2 == bias_auto_dir
     bias_lbl_3 = bias_auto_mode and bias_auto_dir != 0 and bias_dir_3 == bias_auto_dir
-    offset := f_run_htf_pane(htf_1_candles, htf1_cfg, offset, shared_htf_label_top, shared_htf_label_bottom, htf1_close_time, bias_lbl_1 ? bias_label_clr : global_text_color, bias_lbl_1, htf1_len, 1, auto_sequence_effective ? QTU.sequenceOwner(effective_sequence_mode) : 0)
-    offset := f_run_htf_pane(htf_2_candles, htf2_cfg, offset, shared_htf_label_top, shared_htf_label_bottom, htf2_close_time, bias_lbl_2 ? bias_label_clr : global_text_color, bias_lbl_2, htf2_len, 2, auto_sequence_effective ? QTU.sequenceOwner(effective_sequence_mode) : 0)
-    offset := f_run_htf_pane(htf_3_candles, htf3_cfg, offset, shared_htf_label_top, shared_htf_label_bottom, htf3_close_time, bias_lbl_3 ? bias_label_clr : global_text_color, bias_lbl_3, htf3_len, 3, auto_sequence_effective ? QTU.sequenceOwner(effective_sequence_mode) : 0)
+    offset := f_run_htf_pane(htf_1_candles, htf1_cfg, offset, shared_htf_label_top, shared_htf_label_bottom, htf1_close_time, bias_lbl_1 ? bias_label_clr : global_text_color, bias_lbl_1, htf1_len, 1, 0)
+    offset := f_run_htf_pane(htf_2_candles, htf2_cfg, offset, shared_htf_label_top, shared_htf_label_bottom, htf2_close_time, bias_lbl_2 ? bias_label_clr : global_text_color, bias_lbl_2, htf2_len, 2, 0)
+    offset := f_run_htf_pane(htf_3_candles, htf3_cfg, offset, shared_htf_label_top, shared_htf_label_bottom, htf3_close_time, bias_lbl_3 ? bias_label_clr : global_text_color, bias_lbl_3, htf3_len, 3, 0)
     profilerKeyVisuals.draw_key_levels(profilerKeySource, profilerKeyReady, key_levels_tf, keySourceOpen, keySourceOpenTime)
+    adrVisuals.draw_adr_levels()
+    if dol_show
+        dolVisuals.draw_dol_table()
     if wm_show
         f_update_watermark()
 cisd_runtime_needed = (perf_cisd_runtime_on and cisd_show) or cisd_event_registry.size() > 0
